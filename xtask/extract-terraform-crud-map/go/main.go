@@ -8,14 +8,12 @@ import (
 	"reflect"
 	"runtime"
 	"sort"
-	"unique"
 	"unsafe"
 
 	"github.com/hashicorp/terraform-provider-aws/internal/conns"
 	"github.com/hashicorp/terraform-provider-aws/internal/provider/sdkv2"
 	tftags "github.com/hashicorp/terraform-provider-aws/internal/tags"
 	inttypes "github.com/hashicorp/terraform-provider-aws/internal/types"
-	tfunique "github.com/hashicorp/terraform-provider-aws/internal/unique"
 )
 
 // ResourceInfo is the minimal per-resource record consumed by the unified
@@ -66,18 +64,17 @@ type TagsInfo struct {
 // tagsInfoFor builds the TagsInfo for a resource's `@Tags` handle, or returns
 // nil when the resource is untagged or its service package implements no tagging
 // methods. Both SDKv2 and Plugin Framework resources carry the same
-// `unique.Handle[ServicePackageResourceTags]` and route tagging through the same
+// `ServicePackageResourceTags` and route tagging through the same
 // servicePackage.ListTags/UpdateTags (via interceptors.HTags), so one helper
 // serves both — the caller passes the resource's Tags handle.
-func tagsInfoFor(sp conns.ServicePackage, tags unique.Handle[inttypes.ServicePackageResourceTags]) *TagsInfo {
-	if tfunique.IsHandleNil(tags) {
+func tagsInfoFor(sp conns.ServicePackage, tags inttypes.ServicePackageResourceTags) *TagsInfo {
+	if !tags.Enabled() {
 		return nil // not a @Tags resource
 	}
-	tagsMeta := tags.Value()
 
 	info := &TagsInfo{
-		ResourceType:        tagsMeta.ResourceType,
-		IdentifierAttribute: tagsMeta.IdentifierAttribute,
+		ResourceType:        tags.ResourceType(),
+		IdentifierAttribute: tags.IdentifierAttribute(),
 	}
 
 	// The interceptor probes the service package for either the plain or the
