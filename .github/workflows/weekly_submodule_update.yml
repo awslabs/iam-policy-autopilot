@@ -13,7 +13,9 @@ name: Weekly Submodule Update Check
 # regenerate derived artifacts, build once, and compare the built hashes against
 # the published PyPI wheel. Java changes are detected from the submodule pin, and
 # its codegen pipeline verifies that the Rust naming implementation has not
-# drifted. If anything changed, we open a single PR pinning the bumps and
+# drifted. The small files build.rs reads from the Java SDK and the Terraform
+# provider are copied into resources/config/vendored/ by refresh_vendored.py.
+# If anything changed, we open a single PR pinning the bumps and
 # regenerated artifacts. Those artifacts are passed to the PR job rather than
 # regenerated a second time.
 
@@ -82,6 +84,9 @@ jobs:
         echo "Updating terraform-provider-aws to $TERRAFORM_TAG"
         git checkout $TERRAFORM_TAG
         echo "terraform_tag=$TERRAFORM_TAG" >> $GITHUB_OUTPUT
+
+    - name: Refresh vendored files
+      run: python3 iam-policy-autopilot-policy-generation/scripts/refresh_vendored.py
 
     - name: Install Go
       uses: actions/setup-go@v7
@@ -215,6 +220,9 @@ jobs:
         cd ../../terraform/terraform-provider-aws
         git fetch --tags --force
         git checkout "$TERRAFORM_TAG"
+
+    - name: Refresh vendored files
+      run: python3 iam-policy-autopilot-policy-generation/scripts/refresh_vendored.py
 
     - name: Download regenerated artifacts
       uses: actions/download-artifact@v8
