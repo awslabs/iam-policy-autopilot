@@ -13,10 +13,8 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 /// Embedded `names_data.hcl` from the Terraform AWS provider.
-/// Sourced from the `terraform-provider-aws` submodule via git sparse-checkout.
-const NAMES_DATA_HCL: &str = include_str!(
-    "../../../resources/config/terraform/terraform-provider-aws/names/data/names_data.hcl"
-);
+/// Vendored copy; see `resources/config/vendored/PROVENANCE.md` for the upstream revision.
+const NAMES_DATA_HCL: &str = include_str!("../../../resources/config/vendored/names_data.hcl");
 
 // ---------------------------------------------------------------------------
 // HCL schema constants for `names_data.hcl` structure
