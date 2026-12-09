@@ -472,9 +472,11 @@ fn main() {
         ],
     );
 
-    // Embedded by src/enrichment/terraform/service_resolver.rs.
-    fs::copy(&names_data_hcl, Path::new(&out_dir).join("names_data.hcl"))
-        .expect("Failed to copy names_data.hcl");
+    // Embedded by src/enrichment/terraform/service_resolver.rs. Not fs::copy: it keeps a
+    // read-only source's permissions, so the next build script run could not overwrite the copy.
+    let names_data = fs::read(&names_data_hcl).expect("Failed to read names_data.hcl");
+    fs::write(Path::new(&out_dir).join("names_data.hcl"), names_data)
+        .expect("Failed to write names_data.hcl");
 
     let terraform_info_json = serde_json::to_string(&terraform_info)
         .expect("Failed to serialize terraform version metadata");
