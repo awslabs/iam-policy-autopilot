@@ -65,21 +65,104 @@ struct SimplifiedPartitionsDefinition {
 
 include!("src/shared_submodule_model.rs");
 
-impl GitSubmoduleMetadata {
-    fn new(git_path: &Path, data_path: &PathBuf) -> Self {
-        let repository = Repository::open(git_path)
-            .unwrap_or_else(|_| panic!("Failed to open repository at path {git_path:?}"));
+/// An upstream data source the build embeds (botocore models, boto3 resources, ...).
+///
+/// Resolution order:
+/// 1. `IAM_POLICY_AUTOPILOT_<NAME>_ROOT` environment variable, pointing at a checkout or
+///    installed copy of the upstream project. Used by offline and distro builds that supply
+///    the data from a package manager instead of a git submodule.
+/// 2. The in-tree git submodule, initialized on demand (requires `git` and network access).
+struct ExternalData {
+    /// Root of the upstream project (e.g. contains `botocore/__init__.py`).
+    root: PathBuf,
+    /// Where the metadata should be read from. `None` when the root is not a git checkout.
+    git_dir: Option<PathBuf>,
+    /// Version label to record when there is no git metadata (from
+    /// `IAM_POLICY_AUTOPILOT_<NAME>_VERSION`, if set).
+    version_override: Option<String>,
+}
+
+impl ExternalData {
+    fn resolve(
+        name: &str,
+        env_name: &str,
+        submodule_dir: &Path,
+        data_rel: &str,
+        sparse_pattern: Option<&str>,
+    ) -> Self {
+        let root_var = format!("IAM_POLICY_AUTOPILOT_{env_name}_ROOT");
+        let version_var = format!("IAM_POLICY_AUTOPILOT_{env_name}_VERSION");
+        println!("cargo:rerun-if-env-changed={root_var}");
+        println!("cargo:rerun-if-env-changed={version_var}");
+
+        if let Some(root) = env::var_os(&root_var) {
+            let root = PathBuf::from(root);
+            let data = root.join(data_rel);
+            assert!(
+                data.exists(),
+                "{root_var}={} but required data not found at {}",
+                root.display(),
+                data.display()
+            );
+            let git_dir = root.join(".git").exists().then(|| root.clone());
+            return Self {
+                root,
+                git_dir,
+                version_override: env::var(&version_var).ok(),
+            };
+        }
+
+        ensure_submodule_initialized(
+            name,
+            submodule_dir,
+            &submodule_dir.join(data_rel),
+            sparse_pattern,
+        );
         Self {
-            git_commit_hash: get_repository_commit(&repository)
-                .unwrap_or_else(|_| panic!("Failed to get repository commit at path {git_path:?}")),
-            git_tag: get_repository_tag(&repository)
-                .unwrap_or_else(|_| panic!("Failed to get repository tag at path {git_path:?}")),
+            root: submodule_dir.to_path_buf(),
+            git_dir: Some(submodule_dir.to_path_buf()),
+            version_override: None,
+        }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+}
+
+impl GitSubmoduleMetadata {
+    fn new(source: &ExternalData, data_path: &PathBuf) -> Self {
+        let (git_commit_hash, git_tag) = Self::describe(source);
+        Self {
+            git_commit_hash,
+            git_tag,
             data_hash: format!(
                 "{:?}",
                 Self::sha2sum_recursive(data_path, data_path).unwrap_or_else(|_| panic!(
                     "Failed to compute checksum over data at path {data_path:?}"
                 ))
             ),
+        }
+    }
+
+    /// Commit and tag for a data source. Reads git metadata when the source is a checkout;
+    /// otherwise records `external` with the caller-supplied version label, so builds that take
+    /// data from a package manager still produce meaningful `--version --verbose` output.
+    fn describe(source: &ExternalData) -> (String, Option<String>) {
+        match &source.git_dir {
+            Some(git_path) => {
+                let repository = Repository::open(git_path)
+                    .unwrap_or_else(|_| panic!("Failed to open repository at path {git_path:?}"));
+                (
+                    get_repository_commit(&repository).unwrap_or_else(|_| {
+                        panic!("Failed to get repository commit at path {git_path:?}")
+                    }),
+                    get_repository_tag(&repository).unwrap_or_else(|_| {
+                        panic!("Failed to get repository tag at path {git_path:?}")
+                    }),
+                )
+            }
+            None => ("external".to_string(), source.version_override.clone()),
         }
     }
 
@@ -114,20 +197,14 @@ impl GitSubmoduleMetadata {
         Ok(sha2_context.finish())
     }
 
-    /// Build metadata for the Terraform provider. Commit and tag are read from
-    /// the submodule (same as boto3/botocore); the data hash covers every
-    /// artifact we embed and consume: the CRUD map, the model, and
-    /// names_data.hcl.
-    fn new_terraform(provider_git_path: &Path, data_files: &[&Path]) -> Self {
-        let repository = Repository::open(provider_git_path)
-            .unwrap_or_else(|_| panic!("Failed to open repository at path {provider_git_path:?}"));
+    /// Build metadata for the Terraform provider. Commit and tag are read the
+    /// same way as boto3/botocore; the data hash covers every artifact we
+    /// embed and consume: the CRUD map, the model, and names_data.hcl.
+    fn new_terraform(source: &ExternalData, data_files: &[&Path]) -> Self {
+        let (git_commit_hash, git_tag) = Self::describe(source);
         Self {
-            git_commit_hash: get_repository_commit(&repository).unwrap_or_else(|_| {
-                panic!("Failed to get repository commit at path {provider_git_path:?}")
-            }),
-            git_tag: get_repository_tag(&repository).unwrap_or_else(|_| {
-                panic!("Failed to get repository tag at path {provider_git_path:?}")
-            }),
+            git_commit_hash,
+            git_tag,
             data_hash: format!(
                 "{:?}",
                 Self::sha2sum_files(data_files)
@@ -162,6 +239,7 @@ impl GitSubmoduleMetadata {
 /// Expected SHA-256 of CodegenNamingUtils.java with CRLF normalized to LF:
 ///   resources/config/sdks/aws-sdk-java-v2/utils/src/main/java/
 ///   software/amazon/awssdk/utils/internal/CodegenNamingUtils.java
+/// (or the file named by IAM_POLICY_AUTOPILOT_CODEGEN_NAMING_UTILS_PATH)
 ///
 /// The hash is computed after stripping all `\r` bytes so it is identical on
 /// Windows and Linux/macOS regardless of how git checks out the submodule.
@@ -177,11 +255,39 @@ impl GitSubmoduleMetadata {
 const CODEGEN_NAMING_UTILS_EXPECTED_SHA256: &str =
     "SHA256:929717c6fbb5a8ad07964447a5e52c23cef4cd4f702fab7b28b09ee57ceea739";
 
-fn verify_codegen_naming_utils_hash(sdk_root: &Path) {
-    let file_path = sdk_root
-        .join("utils/src/main/java/software/amazon/awssdk/utils/internal/CodegenNamingUtils.java");
+/// Path of CodegenNamingUtils.java: `IAM_POLICY_AUTOPILOT_CODEGEN_NAMING_UTILS_PATH` if set,
+/// else the file in the aws-sdk-java-v2 submodule (sparse-checked-out on demand).
+fn resolve_codegen_naming_utils() -> PathBuf {
+    const PATH_VAR: &str = "IAM_POLICY_AUTOPILOT_CODEGEN_NAMING_UTILS_PATH";
+    const REL_PATH: &str =
+        "utils/src/main/java/software/amazon/awssdk/utils/internal/CodegenNamingUtils.java";
+    println!("cargo:rerun-if-env-changed={PATH_VAR}");
+
+    if let Some(path) = env::var_os(PATH_VAR) {
+        let path = PathBuf::from(path);
+        assert!(
+            path.is_file(),
+            "{PATH_VAR}={} but the file does not exist",
+            path.display()
+        );
+        println!("cargo:rerun-if-changed={}", path.display());
+        return path;
+    }
+
+    let java_sdk_root = Path::new("resources/config/sdks/aws-sdk-java-v2");
+    let path = java_sdk_root.join(REL_PATH);
+    ensure_submodule_initialized(
+        "aws-sdk-java-v2",
+        java_sdk_root,
+        &path,
+        Some(&format!("/{REL_PATH}")), // sparse-checkout pattern
+    );
+    path
+}
+
+fn verify_codegen_naming_utils_hash(file_path: &Path) {
     let raw =
-        fs::read(&file_path).unwrap_or_else(|e| panic!("Cannot read CodegenNamingUtils.java: {e}"));
+        fs::read(file_path).unwrap_or_else(|e| panic!("Cannot read CodegenNamingUtils.java: {e}"));
     // Normalize CRLF → LF so the hash is identical on Windows and Linux/macOS.
     let contents: Vec<u8> = raw.iter().copied().filter(|&b| b != b'\r').collect();
     let mut ctx = Context::new(&SHA256);
@@ -230,37 +336,31 @@ fn main() {
     println!("cargo:rerun-if-changed=tests/java/matchers");
     println!("cargo:rerun-if-changed=tests/resources/terraform");
 
-    // --- Auto-initialize all submodules if needed ---
-    ensure_submodule_initialized(
+    // --- Resolve upstream data sources: env var override, else in-tree submodule ---
+    let botocore = ExternalData::resolve(
         "botocore",
+        "BOTOCORE",
         Path::new("resources/config/sdks/botocore-data"),
-        Path::new("resources/config/sdks/botocore-data/botocore/data"),
+        "botocore/data",
         None, // no sparse-checkout needed
     );
-    ensure_submodule_initialized(
+    let boto3 = ExternalData::resolve(
         "boto3",
+        "BOTO3",
         Path::new("resources/config/sdks/boto3"),
-        Path::new("resources/config/sdks/boto3/boto3/data"),
+        "boto3/data",
         None, // no sparse-checkout needed
     );
-    ensure_submodule_initialized(
+    let terraform_provider = ExternalData::resolve(
         "terraform-provider-aws",
+        "TERRAFORM_PROVIDER_AWS",
         Path::new("resources/config/terraform/terraform-provider-aws"),
-        Path::new("resources/config/terraform/terraform-provider-aws/names/data/names_data.hcl"),
+        "names/data/names_data.hcl",
         Some("/names/data/names_data.hcl"), // sparse-checkout pattern
     );
-    let java_sdk_root = Path::new("resources/config/sdks/aws-sdk-java-v2");
-    ensure_submodule_initialized(
-        "aws-sdk-java-v2",
-        java_sdk_root,
-        Path::new(
-            "resources/config/sdks/aws-sdk-java-v2/utils/src/main/java/\
-             software/amazon/awssdk/utils/internal/CodegenNamingUtils.java",
-        ),
-        Some("/utils/src/main/java/software/amazon/awssdk/utils/internal/CodegenNamingUtils.java"), // sparse-checkout pattern
-    );
+    let names_data_hcl = terraform_provider.path("names/data/names_data.hcl");
 
-    verify_codegen_naming_utils_hash(java_sdk_root);
+    verify_codegen_naming_utils_hash(&resolve_codegen_naming_utils());
 
     #[allow(clippy::unwrap_used)]
     let out_dir = env::var("OUT_DIR").unwrap();
@@ -276,9 +376,9 @@ fn main() {
     }
 
     // Process botocore data
-    let botocore_data_path = Path::new("resources/config/sdks/botocore-data/botocore/data");
+    let botocore_data_path = botocore.path("botocore/data");
 
-    match process_botocore_data(botocore_data_path, &simplified_dir) {
+    match process_botocore_data(&botocore_data_path, &simplified_dir) {
         Ok(_processed_count) => {
             // Success
         }
@@ -301,21 +401,21 @@ fn main() {
         .expect("Failed to copy botocore simplified data");
 
     // Process boto3 data
-    let boto3_data_path = Path::new("resources/config/sdks/boto3/boto3/data");
+    let boto3_data_path = boto3.path("boto3/data");
     assert!(
-        boto3_data_path.exists(), // Should always pass — ensure_submodule_initialized handles init
-        "Required boto3 data directory not found at: {}. Please ensure the boto3 data \
-         is available by running `git submodule init && git submodule update`.",
+        boto3_data_path.exists(), // Should always pass — ExternalData::resolve checked it
+        "Required boto3 data directory not found at: {}. Set IAM_POLICY_AUTOPILOT_BOTO3_ROOT or run \
+         `git submodule init && git submodule update`.",
         boto3_data_path.display()
     );
 
-    if let Err(e) = process_boto3_data(boto3_data_path, &boto3_dir) {
+    if let Err(e) = process_boto3_data(&boto3_data_path, &boto3_dir) {
         panic!("Failed to process boto3 data: {e}");
     }
 
     // Generate Python operation name map using botocore's xform_name
     let python_name_map_dir = Path::new("target/python-name-map");
-    if let Err(e) = generate_python_name_map(python_name_map_dir) {
+    if let Err(e) = generate_python_name_map(&botocore, python_name_map_dir) {
         panic!("Failed to generate Python operation name map: {e}");
     }
 
@@ -342,8 +442,7 @@ fn main() {
     fs::create_dir_all(&workspace_submodule_version_embed_dir)
         .expect("Failed to create submodule version directory");
 
-    let boto3_info =
-        GitSubmoduleMetadata::new(Path::new("resources/config/sdks/boto3"), &boto3_dir);
+    let boto3_info = GitSubmoduleMetadata::new(&boto3, &boto3_dir);
 
     let boto3_info_json =
         serde_json::to_string(&boto3_info).expect("Failed to serialize boto3 version metadata");
@@ -353,10 +452,7 @@ fn main() {
     )
     .expect("Failed to write boto3 version metadata");
 
-    let botocore_info = GitSubmoduleMetadata::new(
-        Path::new("resources/config/sdks/botocore-data"),
-        &simplified_dir,
-    );
+    let botocore_info = GitSubmoduleMetadata::new(&botocore, &simplified_dir);
 
     let botocore_info_json = serde_json::to_string(&botocore_info)
         .expect("Failed to serialize botocore version metadata");
@@ -368,13 +464,17 @@ fn main() {
 
     let terraform_root = Path::new("resources/config/terraform");
     let terraform_info = GitSubmoduleMetadata::new_terraform(
-        &terraform_root.join("terraform-provider-aws"),
+        &terraform_provider,
         &[
             &terraform_root.join("terraform-crud-map.json"),
             &terraform_root.join("terraform-model.json"),
-            &terraform_root.join("terraform-provider-aws/names/data/names_data.hcl"),
+            &names_data_hcl,
         ],
     );
+
+    // Embedded by src/enrichment/terraform/service_resolver.rs.
+    fs::copy(&names_data_hcl, Path::new(&out_dir).join("names_data.hcl"))
+        .expect("Failed to copy names_data.hcl");
 
     let terraform_info_json = serde_json::to_string(&terraform_info)
         .expect("Failed to serialize terraform version metadata");
@@ -753,14 +853,18 @@ fn get_repository_tag(repo: &Repository) -> Result<Option<String>, Box<dyn std::
 /// using botocore's authoritative xform_name(). We then keep only the entries where
 /// botocore's result differs from what convert_case::Case::Snake produces, so the
 /// embedded lookup table stays small.
-fn generate_python_name_map(output_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let botocore_root = Path::new("resources/config/sdks/botocore-data");
-    let botocore_data_dir = botocore_root.join("botocore/data");
+fn generate_python_name_map(
+    botocore: &ExternalData,
+    output_dir: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let botocore_root = &botocore.root;
+    let botocore_data_dir = botocore.path("botocore/data");
     let script_path = Path::new("scripts/generate_python_name_map.py");
 
     assert!(
         botocore_root.exists(),
-        "Required botocore root not found at: {}. Please run `git submodule init && git submodule update`.",
+        "Required botocore root not found at: {}. Set IAM_POLICY_AUTOPILOT_BOTOCORE_ROOT or run \
+         `git submodule init && git submodule update`.",
         botocore_root.display()
     );
     assert!(
