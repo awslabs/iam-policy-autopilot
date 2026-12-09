@@ -112,6 +112,9 @@ jobs:
         iam-policy-autopilot-policy-generation/resources/config/sdks/aws-sdk-java-v2
 
     - name: Regenerate Terraform artifacts
+      env:
+        # Without it gopls exceeds the runner's 16 GB and the job is killed (exit 143).
+        GOMEMLIMIT: 10GiB
       run: |
         # gopls is installed under $(go env GOPATH)/bin.
         export PATH="$(go env GOPATH)/bin:$PATH"
