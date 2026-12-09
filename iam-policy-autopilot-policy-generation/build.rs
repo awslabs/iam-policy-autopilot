@@ -197,14 +197,14 @@ impl GitSubmoduleMetadata {
         Ok(sha2_context.finish())
     }
 
-    /// Build metadata for the Terraform provider data. The provider's `names_data.hcl` is
-    /// vendored (see `resources/config/vendored/PROVENANCE.md`), so there is no git checkout to
-    /// describe; the data hash covers every artifact we embed and consume: the CRUD map, the
-    /// model, and `names_data.hcl`.
-    fn new_terraform(data_files: &[&Path]) -> Self {
+    /// Build metadata for the Terraform provider. Commit and tag are read the
+    /// same way as boto3/botocore; the data hash covers every artifact we
+    /// embed and consume: the CRUD map, the model, and names_data.hcl.
+    fn new_terraform(source: &ExternalData, data_files: &[&Path]) -> Self {
+        let (git_commit_hash, git_tag) = Self::describe(source);
         Self {
-            git_commit_hash: TERRAFORM_PROVIDER_COMMIT.to_string(),
-            git_tag: Some(TERRAFORM_PROVIDER_TAG.to_string()),
+            git_commit_hash,
+            git_tag,
             data_hash: format!(
                 "{:?}",
                 Self::sha2sum_files(data_files)
@@ -236,12 +236,13 @@ impl GitSubmoduleMetadata {
     }
 }
 
-/// Expected SHA-256 of the vendored CodegenNamingUtils.java with CRLF normalized to LF:
-///   resources/config/vendored/CodegenNamingUtils.java
-/// (copied from aws-sdk-java-v2; see resources/config/vendored/PROVENANCE.md)
+/// Expected SHA-256 of CodegenNamingUtils.java with CRLF normalized to LF:
+///   resources/config/sdks/aws-sdk-java-v2/utils/src/main/java/
+///   software/amazon/awssdk/utils/internal/CodegenNamingUtils.java
+/// (or the file named by IAM_POLICY_AUTOPILOT_CODEGEN_NAMING_UTILS_PATH)
 ///
 /// The hash is computed after stripping all `\r` bytes so it is identical on
-/// Windows and Linux/macOS regardless of how git checks out the file.
+/// Windows and Linux/macOS regardless of how git checks out the submodule.
 ///
 /// If the build fails here, review the Java source for algorithm changes,
 /// update the Rust port in iam-policy-autopilot-policy-generation/src/extraction/java/matchers/naming.rs
@@ -249,14 +250,40 @@ impl GitSubmoduleMetadata {
 /// then update this constant.
 ///
 /// To recompute (on Linux/macOS where the file already has LF line endings):
-///   sha256sum resources/config/vendored/CodegenNamingUtils.java
+///   sha256sum resources/config/sdks/aws-sdk-java-v2/utils/src/main/java/\
+///             software/amazon/awssdk/utils/internal/CodegenNamingUtils.java
 const CODEGEN_NAMING_UTILS_EXPECTED_SHA256: &str =
     "SHA256:929717c6fbb5a8ad07964447a5e52c23cef4cd4f702fab7b28b09ee57ceea739";
 
-/// Upstream revision of the vendored terraform-provider-aws `names_data.hcl`
-/// (see resources/config/vendored/PROVENANCE.md). Recorded in `--version --verbose` output.
-const TERRAFORM_PROVIDER_COMMIT: &str = "37a03ed2ae866e067de31f8288c039ab53e132f1";
-const TERRAFORM_PROVIDER_TAG: &str = "v6.74.0";
+/// Path of CodegenNamingUtils.java: `IAM_POLICY_AUTOPILOT_CODEGEN_NAMING_UTILS_PATH` if set,
+/// else the file in the aws-sdk-java-v2 submodule (sparse-checked-out on demand).
+fn resolve_codegen_naming_utils() -> PathBuf {
+    const PATH_VAR: &str = "IAM_POLICY_AUTOPILOT_CODEGEN_NAMING_UTILS_PATH";
+    const REL_PATH: &str =
+        "utils/src/main/java/software/amazon/awssdk/utils/internal/CodegenNamingUtils.java";
+    println!("cargo:rerun-if-env-changed={PATH_VAR}");
+
+    if let Some(path) = env::var_os(PATH_VAR) {
+        let path = PathBuf::from(path);
+        assert!(
+            path.is_file(),
+            "{PATH_VAR}={} but the file does not exist",
+            path.display()
+        );
+        println!("cargo:rerun-if-changed={}", path.display());
+        return path;
+    }
+
+    let java_sdk_root = Path::new("resources/config/sdks/aws-sdk-java-v2");
+    let path = java_sdk_root.join(REL_PATH);
+    ensure_submodule_initialized(
+        "aws-sdk-java-v2",
+        java_sdk_root,
+        &path,
+        Some(&format!("/{REL_PATH}")), // sparse-checkout pattern
+    );
+    path
+}
 
 fn verify_codegen_naming_utils_hash(file_path: &Path) {
     let raw =
@@ -283,8 +310,11 @@ fn main() {
     println!("cargo:rerun-if-changed=resources/config/sdks/botocore-data");
     println!("cargo:rerun-if-changed=resources/config/sdks/boto3");
     println!("cargo:rerun-if-changed=scripts/generate_python_name_map.py");
-    println!("cargo:rerun-if-changed=resources/config/vendored/CodegenNamingUtils.java");
-    println!("cargo:rerun-if-changed=resources/config/vendored/names_data.hcl");
+    println!(
+        "cargo:rerun-if-changed=resources/config/sdks/aws-sdk-java-v2/\
+         utils/src/main/java/software/amazon/awssdk/utils/internal/CodegenNamingUtils.java"
+    );
+    println!("cargo:rerun-if-changed=resources/config/terraform/terraform-provider-aws/names/data/names_data.hcl");
     println!("cargo:rerun-if-changed=resources/config/terraform/terraform-crud-map.json");
     println!("cargo:rerun-if-changed=resources/config/terraform/terraform-model.json");
 
@@ -321,9 +351,16 @@ fn main() {
         "boto3/data",
         None, // no sparse-checkout needed
     );
-    let vendored = Path::new("resources/config/vendored");
+    let terraform_provider = ExternalData::resolve(
+        "terraform-provider-aws",
+        "TERRAFORM_PROVIDER_AWS",
+        Path::new("resources/config/terraform/terraform-provider-aws"),
+        "names/data/names_data.hcl",
+        Some("/names/data/names_data.hcl"), // sparse-checkout pattern
+    );
+    let names_data_hcl = terraform_provider.path("names/data/names_data.hcl");
 
-    verify_codegen_naming_utils_hash(&vendored.join("CodegenNamingUtils.java"));
+    verify_codegen_naming_utils_hash(&resolve_codegen_naming_utils());
 
     #[allow(clippy::unwrap_used)]
     let out_dir = env::var("OUT_DIR").unwrap();
@@ -426,11 +463,18 @@ fn main() {
     .expect("Failed to write botocore version metadata");
 
     let terraform_root = Path::new("resources/config/terraform");
-    let terraform_info = GitSubmoduleMetadata::new_terraform(&[
-        &terraform_root.join("terraform-crud-map.json"),
-        &terraform_root.join("terraform-model.json"),
-        &vendored.join("names_data.hcl"),
-    ]);
+    let terraform_info = GitSubmoduleMetadata::new_terraform(
+        &terraform_provider,
+        &[
+            &terraform_root.join("terraform-crud-map.json"),
+            &terraform_root.join("terraform-model.json"),
+            &names_data_hcl,
+        ],
+    );
+
+    // Embedded by src/enrichment/terraform/service_resolver.rs.
+    fs::copy(&names_data_hcl, Path::new(&out_dir).join("names_data.hcl"))
+        .expect("Failed to copy names_data.hcl");
 
     let terraform_info_json = serde_json::to_string(&terraform_info)
         .expect("Failed to serialize terraform version metadata");
