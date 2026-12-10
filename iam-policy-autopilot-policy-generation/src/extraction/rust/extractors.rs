@@ -1108,7 +1108,7 @@ pattern: $RS_ITEM"
         match node.kind().as_ref() {
             "mod_item" => {
                 if let Some(range) = node.field("body").and_then(|b| module_body_range(&b)) {
-                    result.mods.push(ModRange { file, range });
+                    result.mods.push(ModRange { file, name, range });
                 }
             }
             "struct_item" => {

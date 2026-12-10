@@ -1256,3 +1256,27 @@ async fn test_deeply_nested_use_trees_stay_bounded() {
     );
     assert_eq!(ops(&calls), ["ListBuckets", "SendMessage"]);
 }
+
+/// `module::f()` resolves only through a function of that module (its file or an inline
+/// `mod` of that name); a path into a module that is not analyzed is unknown instead of
+/// borrowing a same-named function from elsewhere.
+#[tokio::test]
+async fn test_module_path_calls_resolve_only_in_that_module() {
+    let calls = run(&[
+        ("src/clients.rs", "pub fn make() -> aws_sdk_s3::Client { todo!() }\n"),
+        (
+            "src/main.rs",
+            "mod clients;\nuse crate::clients as store;\nmod inline {\n    pub fn build() -> aws_sdk_sqs::Client { todo!() }\n}\nasync fn f() {\n    clients::make().list_buckets().send().await;\n    crate::clients::make().head_bucket().send().await;\n    store::make().get_object().send().await;\n    inline::build().send_message().send().await;\n    vendor::make().delete_bucket().send().await;\n    vendor::clients::make().delete_objects().send().await;\n}\n",
+        ),
+    ])
+    .await;
+    assert_eq!(
+        summary(&calls),
+        vec![
+            ("GetObject".to_string(), vec!["s3".to_string()], 9),
+            ("HeadBucket".to_string(), vec!["s3".to_string()], 8),
+            ("ListBuckets".to_string(), vec!["s3".to_string()], 7),
+            ("SendMessage".to_string(), vec!["sqs".to_string()], 10),
+        ]
+    );
+}

@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 
 use crate::extraction::rust::extractors::{split_path, type_head};
 use crate::extraction::rust::types::{
-    Binding, DerefTarget, ExtractionResult, FnSig, Receiver, StructField, TypeAlias, UseBinding,
+    Binding, DerefTarget, ExtractionResult, FnSig, ModRange, Receiver, StructField, TypeAlias,
+    UseBinding,
 };
 
 /// Guards recursion through bindings, aliases and return types.
@@ -100,7 +101,7 @@ pub(crate) struct Resolver<'a> {
     fns_by_name: HashMap<&'a str, Vec<&'a FnSig>>,
     local_types: HashSet<&'a str>,
     local_types_by_file: HashMap<&'a Path, HashSet<&'a str>>,
-    mods_by_file: HashMap<&'a Path, Vec<(usize, usize)>>,
+    mods_by_file: HashMap<&'a Path, Vec<&'a ModRange>>,
     derefs_by_type: HashMap<&'a str, Vec<&'a DerefTarget>>,
     /// Analyzed files that may declare each file's module (its parent module), for
     /// `use super::*`.
@@ -140,12 +141,9 @@ impl<'a> Resolver<'a> {
                 .or_default()
                 .insert(t.name.as_str());
         }
-        let mut mods_by_file: HashMap<&Path, Vec<(usize, usize)>> = HashMap::new();
+        let mut mods_by_file: HashMap<&Path, Vec<&ModRange>> = HashMap::new();
         for m in &ir.mods {
-            mods_by_file
-                .entry(m.file.as_path())
-                .or_default()
-                .push(m.range);
+            mods_by_file.entry(m.file.as_path()).or_default().push(m);
         }
         let mut derefs_by_type: HashMap<&str, Vec<&DerefTarget>> = HashMap::new();
         for d in &ir.derefs {
@@ -471,12 +469,17 @@ impl<'a> Resolver<'a> {
 
     /// The innermost inline module body of `file` that contains `pos`.
     fn module_of(&self, file: &Path, pos: usize) -> Option<(usize, usize)> {
+        self.inline_module_at(file, pos).map(|m| m.range)
+    }
+
+    /// The innermost inline `mod` of `file` whose body contains `pos`.
+    fn inline_module_at(&self, file: &Path, pos: usize) -> Option<&'a ModRange> {
         self.mods_by_file
             .get(file)?
             .iter()
             .copied()
-            .filter(|(s, e)| *s <= pos && pos < *e)
-            .min_by_key(|(s, e)| e - s)
+            .filter(|m| m.range.0 <= pos && pos < m.range.1)
+            .min_by_key(|m| m.range.1 - m.range.0)
     }
 
     /// `true` when binding `u` of `file` is in scope at byte `pos`.
@@ -607,8 +610,48 @@ impl<'a> Resolver<'a> {
             }
             Resolved::Other => Resolved::Other,
             // `module::make_client(..)`: a function in a local module.
-            Resolved::Unknown => self.fn_return(fn_name, None, site, depth + 1),
+            Resolved::Unknown => self.module_fn_return(fn_name, &canonical, site, depth + 1),
         }
+    }
+
+    /// The return type of free function `name` of module `module` (a path as written,
+    /// `use` expanded): a function at file level of the module's file (`a::b` is `a/b.rs`
+    /// or `a/b/mod.rs`) or in an inline `mod b` (of a file of module `a`). A path that
+    /// names no analyzed module, such as another crate's, is `Unknown`, so a same-named
+    /// function elsewhere cannot pin the call to its service. A path of only
+    /// `crate`/`self`/`super` takes any free function of that name.
+    fn module_fn_return(
+        &self,
+        name: &str,
+        module: &[String],
+        site: Site<'_>,
+        depth: usize,
+    ) -> Resolved {
+        let relative = module
+            .iter()
+            .take_while(|s| matches!(s.as_str(), "crate" | "self" | "super"))
+            .count();
+        let module = &module[relative..];
+        let Some((last, parent)) = module.split_last() else {
+            return self.fn_return(name, None, site, depth);
+        };
+        agree(
+            self.fns_by_name
+                .get(name)
+                .into_iter()
+                .flatten()
+                .filter(|f| f.owner.is_none())
+                .filter(|f| match self.inline_module_at(&f.file, f.offset) {
+                    None => file_holds_module(&f.file, module),
+                    Some(m) => {
+                        m.name == *last && (parent.is_empty() || file_holds_module(&f.file, parent))
+                    }
+                })
+                .map(|f| {
+                    self.resolve_type_text(&f.return_type, Site::at(&f.file, f.offset), depth + 1)
+                })
+                .collect(),
+        )
     }
 
     /// Expand the first segment of `segs` through the `use` binding in scope at `site`
@@ -653,6 +696,17 @@ fn file_is_module(file: &Path, module: &[String]) -> bool {
         .and_then(|p| p.file_name())
         .and_then(|s| s.to_str());
     stem == Some(last.as_str()) || (stem == Some("mod") && parent == Some(last.as_str()))
+}
+
+/// `true` when `file` is the file of module path `module`: `a::b` is `a/b.rs` or
+/// `a/b/mod.rs` (the path's last directories must match).
+fn file_holds_module(file: &Path, module: &[String]) -> bool {
+    let no_ext = file.with_extension("");
+    let mut parts: Vec<&str> = no_ext.iter().rev().filter_map(|c| c.to_str()).collect();
+    if parts.first() == Some(&"mod") {
+        parts.remove(0);
+    }
+    module.len() <= parts.len() && module.iter().rev().zip(&parts).all(|(m, p)| m == p)
 }
 
 /// Files that may declare the module of `file`: for `src/a/b.rs` (or `src/a/b/mod.rs`)

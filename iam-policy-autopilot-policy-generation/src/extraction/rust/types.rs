@@ -45,6 +45,7 @@ pub(crate) struct UseBinding {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ModRange {
     pub(crate) file: PathBuf,
+    pub(crate) name: String,
     pub(crate) range: (usize, usize),
 }
 
