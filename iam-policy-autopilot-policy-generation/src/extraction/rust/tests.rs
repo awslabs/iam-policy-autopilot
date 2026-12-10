@@ -1236,3 +1236,23 @@ async fn test_repeated_shadowing_stays_bounded() {
     );
     assert_eq!(ops(&calls), ["HeadBucket", "ListBuckets"]);
 }
+
+/// A `use` tree nested past the depth cap contributes no bindings and does not overflow
+/// the stack; shallow trees in the same file still bind.
+#[tokio::test]
+async fn test_deeply_nested_use_trees_stay_bounded() {
+    let depth = 10_000;
+    let code = format!(
+        "use {}Client{};\nuse aws_sdk_s3::Client;\nuse aws_sdk_sqs::{{client::{{Client as Sqs}}}};\nasync fn f(c: &Client, q: &Sqs) {{\n    c.list_buckets().send().await;\n    q.send_message().send().await;\n}}\n",
+        "a::{".repeat(depth),
+        "}".repeat(depth)
+    );
+    let started = std::time::Instant::now();
+    let calls = run(&[("m.rs", &code)]).await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(30),
+        "took {elapsed:?}"
+    );
+    assert_eq!(ops(&calls), ["ListBuckets", "SendMessage"]);
+}

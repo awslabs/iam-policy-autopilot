@@ -116,6 +116,10 @@ const NON_EVALUATING_MACROS: &[&str] = &[
     "parse_quote_spanned",
 ];
 
+/// Nesting of `use` lists followed (`use a::{b::{C}};` has two); a list nested deeper
+/// adds no bindings. Bounds recursion on crafted input; real code nests two or three.
+const MAX_USE_LIST_DEPTH: usize = 16;
+
 /// Recent crate references checked for a duplicate before a new one is recorded.
 const CRATE_REF_DEDUP_WINDOW: usize = 32;
 
@@ -930,7 +934,7 @@ impl SdkExtractor<Rust> for RustUseExtractor {
                 scope,
                 module,
             };
-            flatten_use_tree(&arg, &[], &ctx, &mut result.uses);
+            flatten_use_tree(&arg, &[], 0, &ctx, &mut result.uses);
         }
     }
 }
@@ -983,9 +987,12 @@ impl UseCtx<'_> {
     }
 }
 
+/// Record the bindings of use tree `node` under `prefix`; `depth` is the number of `use`
+/// lists `node` sits in (at most [`MAX_USE_LIST_DEPTH`] are followed).
 fn flatten_use_tree(
     node: &RustNode<'_>,
     prefix: &[String],
+    depth: usize,
     ctx: &UseCtx<'_>,
     out: &mut Vec<UseBinding>,
 ) {
@@ -1022,12 +1029,12 @@ fn flatten_use_tree(
                 .map(|p| join(&p.text()))
                 .unwrap_or_else(|| prefix.to_vec());
             if let Some(list) = node.field("list") {
-                flatten_use_tree(&list, &new_prefix, ctx, out);
+                flatten_use_tree(&list, &new_prefix, depth, ctx, out);
             }
         }
-        "use_list" => {
+        "use_list" if depth < MAX_USE_LIST_DEPTH => {
             for child in node.children().filter(Node::is_named) {
-                flatten_use_tree(&child, prefix, ctx, out);
+                flatten_use_tree(&child, prefix, depth + 1, ctx, out);
             }
         }
         "use_wildcard" => {
