@@ -28,7 +28,7 @@ serde = { version = "1.0", features = ["derive", "rc"] }
 futures = "0.3"
 thiserror = "1.0"
 anyhow = "1.0"
-ast-grep-language = { version = "0.51", default-features = false, features = ["tree-sitter-javascript","tree-sitter-typescript","tree-sitter-python","tree-sitter-go","tree-sitter-java","tree-sitter-hcl","tree-sitter-json"] }
+ast-grep-language = { version = "0.51", default-features = false, features = ["tree-sitter-javascript","tree-sitter-typescript","tree-sitter-python","tree-sitter-go","tree-sitter-java","tree-sitter-hcl","tree-sitter-json","tree-sitter-rust"] }
 ast-grep-config = "0.51"
 ast-grep-core = "0.51"
 schemars = { version = "^1", features = ["derive"] }
