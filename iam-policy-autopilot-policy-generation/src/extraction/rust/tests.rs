@@ -326,11 +326,25 @@ async fn integration(client: &aws_sdk_s3::Client) {
 }
 "#;
 
+// Negative cases for the unresolved-receiver rule use a receiver of a type from outside
+// the analyzed sources (`shared::..`), which resolves to unknown, so the rule's own checks
+// (terminal, client named in the file) are what drop the call.
+
 const UNRESOLVED_WITHOUT_SEND: &str = r#"
 use aws_sdk_s3::Client;
 
-fn f<C>(x: C) {
+fn f(x: &shared::Store) {
     x.list_buckets();
+}
+"#;
+
+const UNRESOLVED_CLIENT_NAMED_NO_TERMINAL: &str = r#"
+use aws_sdk_s3::Client;
+
+async fn f(clients: &shared::Clients) {
+    let req = clients.s3().put_object().bucket("b").key("k");
+    clients.s3().wait_until_bucket_exists().bucket("b");
+    clients.s3().delete_bucket().bucket("b").build();
 }
 "#;
 
@@ -352,6 +366,14 @@ async fn f(client: &aws_sdk_s3::Client) {
 "#;
 
 const SEND_WITHOUT_ANY_SDK_REFERENCE: &str = r#"
+async fn f(client: &shared::Store) {
+    client.get_object().send().await;
+}
+"#;
+
+const UNBOUNDED_GENERIC_RECEIVER: &str = r#"
+use aws_sdk_s3::Client;
+
 async fn f<C>(client: C) {
     client.get_object().send().await;
 }
@@ -391,9 +413,11 @@ async fn f() {
 #[case::commented_out(COMMENTED_OUT)]
 #[case::test_only_code(TEST_ONLY_CODE)]
 #[case::unresolved_without_send(UNRESOLVED_WITHOUT_SEND)]
+#[case::unresolved_client_named_no_terminal(UNRESOLVED_CLIENT_NAMED_NO_TERMINAL)]
 #[case::aws_config_loaders(AWS_CONFIG_LOADERS)]
 #[case::sdk_client_non_operation_method(SDK_CLIENT_NON_OPERATION_METHOD)]
 #[case::send_without_any_sdk_reference(SEND_WITHOUT_ANY_SDK_REFERENCE)]
+#[case::unbounded_generic_receiver(UNBOUNDED_GENERIC_RECEIVER)]
 #[case::method_of_another_service(METHOD_OF_ANOTHER_SERVICE)]
 #[case::shadowed_binding(SHADOWED_BINDING)]
 #[case::struct_literal_value(STRUCT_LITERAL_VALUE)]
@@ -581,10 +605,10 @@ struct Svc<S: Storage> { store: S }
 impl<S: Storage> Svc<S> { async fn h(&self) { self.store.get_object().send().await; } }
 "#;
 
-const UNBOUNDED_GENERIC_TYPES_ONLY_IMPORT: &str = r#"
+const UNRESOLVED_RECEIVER_TYPES_ONLY_IMPORT: &str = r#"
 use aws_sdk_sqs::types::Message;
 
-async fn push<C>(client: C, queue: &str) {
+async fn push(client: &shared::Queue, queue: &str) {
     client.send_message().queue_url(queue).send().await;
 }
 "#;
@@ -611,7 +635,7 @@ mod tests {
 #[rstest]
 #[case::trait_default_method_self(TRAIT_DEFAULT_METHOD_SELF)]
 #[case::generic_bounded_by_local_trait(GENERIC_BOUNDED_BY_LOCAL_TRAIT)]
-#[case::unbounded_generic_types_only_import(UNBOUNDED_GENERIC_TYPES_ONLY_IMPORT)]
+#[case::unresolved_receiver_types_only_import(UNRESOLVED_RECEIVER_TYPES_ONLY_IMPORT)]
 #[case::untyped_closure_types_only_import(UNTYPED_CLOSURE_TYPES_ONLY_IMPORT)]
 #[case::macro_in_test_code(MACRO_IN_TEST_CODE)]
 #[tokio::test]
