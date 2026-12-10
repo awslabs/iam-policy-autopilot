@@ -39,3 +39,9 @@ pub(crate) const CALL: &str = "call";
 
 /// An attribute access node (e.g., `obj.attr`)
 pub(crate) const ATTRIBUTE: &str = "attribute";
+
+/// A string literal node (e.g., `'s3'`, `"s3"`)
+pub(crate) const STRING: &str = "string";
+
+/// An interpolated expression inside an f-string (e.g., `{name}` in `f"{name}"`)
+pub(crate) const INTERPOLATION: &str = "interpolation";
