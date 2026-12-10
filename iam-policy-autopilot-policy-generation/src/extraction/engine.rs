@@ -14,6 +14,7 @@ use crate::errors::{ExtractorError, Result};
 use crate::extraction::extractor::Extractor;
 use crate::extraction::framework::{extract, LanguageExtractor};
 use crate::extraction::java::JavaLanguageExtractor;
+use crate::extraction::rust::RustLanguageExtractor;
 use crate::extraction::sdk_model::ServiceDiscovery;
 use crate::extraction::{self, ExtractedMethods, ExtractionMetadata, SourceFile};
 use crate::Language;
@@ -85,6 +86,25 @@ impl Engine {
             log::debug!(
                 "Java SDK method call extraction completed in {:.2}ms: {} validated SDK methods found",
                 total_duration.as_secs_f64() * 1000.0,
+                method_calls.len()
+            );
+
+            return Ok(ExtractedMethods {
+                methods: method_calls,
+                metadata,
+                sdk: language.sdk_type(),
+            });
+        }
+
+        // Rust uses the LanguageExtractor framework too.
+        if language == Language::Rust {
+            let mut metadata = ExtractionMetadata::new(source_files.clone(), Vec::new());
+            let method_calls = run(&RustLanguageExtractor, source_files, &service_index).await?;
+            metadata.update_method_count(method_calls.len());
+
+            log::debug!(
+                "Rust SDK method call extraction completed in {:.2}ms: {} validated SDK methods found",
+                start_time.elapsed().as_secs_f64() * 1000.0,
                 method_calls.len()
             );
 
@@ -229,6 +249,7 @@ mod tests {
             ("test.js", "javascript"),
             ("test.go", "go"),
             ("test.java", "java"),
+            ("test.rs", "rust"),
             ("test.unsupported", "unsupported"),
             ("no_extension", "unsupported"),
         ];
