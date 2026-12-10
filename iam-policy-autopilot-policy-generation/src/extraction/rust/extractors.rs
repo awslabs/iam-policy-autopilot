@@ -30,6 +30,7 @@ use crate::extraction::rust::node_kinds::{
     LET_DECLARATION, LINE_COMMENT, MOD_ITEM, PARAMETER, TOKEN_TREE, TRAIT_ITEM,
     TUPLE_STRUCT_PATTERN, TYPE_ITEM, TYPE_PARAMETER, WHERE_CLAUSE, WHERE_PREDICATE,
 };
+use std::cell::Cell;
 use std::path::Path;
 
 use ast_grep_core::tree_sitter::StrDoc;
@@ -72,6 +73,25 @@ const MAX_BINDING_ANCESTORS: usize = 256;
 
 /// A pattern or `if`/`while` condition larger than this is not searched for a binding.
 const MAX_PATTERN_BYTES: usize = 4096;
+
+/// Receiver nodes converted and bindings looked up per recorded call; when spent, the
+/// receiver is unknown. Within [`MAX_RECEIVER_DEPTH`] a receiver takes about twenty steps,
+/// so this is a backstop against work that does not grow the depth.
+const RECEIVER_BUDGET: usize = 256;
+
+thread_local! {
+    /// Steps left of the current call's [`RECEIVER_BUDGET`]; reset per recorded call.
+    static RECEIVER_STEPS: Cell<usize> = const { Cell::new(RECEIVER_BUDGET) };
+}
+
+/// Take one step of the receiver budget; `false` when it is spent.
+fn spend_receiver_step() -> bool {
+    RECEIVER_STEPS.with(|steps| {
+        let left = steps.get();
+        steps.set(left.saturating_sub(1));
+        left > 0
+    })
+}
 
 /// Macros whose arguments are not evaluated as code; their bodies are not re-parsed.
 const NON_EVALUATING_MACROS: &[&str] = &[
@@ -386,7 +406,7 @@ pub(crate) fn expr_to_receiver(
     depth: usize,
     outer: Option<&RustNode<'_>>,
 ) -> Receiver {
-    if depth > MAX_RECEIVER_DEPTH {
+    if depth > MAX_RECEIVER_DEPTH || !spend_receiver_step() {
         return Receiver::Unknown {
             text: node.text().to_string(),
         };
@@ -488,23 +508,27 @@ fn call_to_receiver(node: &RustNode<'_>, depth: usize, outer: Option<&RustNode<'
     }
 }
 
-/// Walk outwards from `from` to the nearest binding of `name`: a preceding `let` in an
-/// enclosing block (shadowing respected: only statements that end before the use site
-/// count), a pattern (`if let`, `while let`, `for`, a `match` arm), a closure parameter,
-/// or a parameter of the enclosing function. In a re-parsed macro body the walk
-/// continues from the macro invocation (`outer`).
+/// Walk outwards from `from` to the nearest binding of `name`: the last `let` that binds
+/// it before the use site in an enclosing block (shadowing respected: only that `let` is
+/// followed, so repeated rebinding stays linear), a pattern (`if let`, `while let`,
+/// `for`, a `match` arm), a closure parameter, or a parameter of the enclosing function.
+/// In a re-parsed macro body the walk continues from the macro invocation (`outer`).
 ///
 /// Work per call is bounded: at most [`MAX_BLOCK_STATEMENTS`] statements of a block are
 /// scanned (in a longer block, a name used past that point is bound to an unknown value), at most
 /// [`MAX_BINDING_ANCESTORS`] enclosing nodes are visited, and a pattern or condition
 /// larger than [`MAX_PATTERN_BYTES`] is not searched (the name is treated as bound there,
-/// to an unknown value).
+/// to an unknown value). Each lookup takes a step of the [`RECEIVER_BUDGET`]; with none
+/// left the name is bound to an unknown value.
 fn find_binding(
     name: &str,
     from: &RustNode<'_>,
     depth: usize,
     outer: Option<&RustNode<'_>>,
 ) -> Option<Binding> {
+    if !spend_receiver_step() {
+        return Some(Binding::Opaque);
+    }
     let mut child = from.clone();
     for (visited, anc) in from.ancestors().enumerate() {
         if visited >= MAX_BINDING_ANCESTORS {
@@ -513,7 +537,7 @@ fn find_binding(
         match anc.kind().as_ref() {
             "block" => {
                 let use_start = child.range().start;
-                let mut found = None;
+                let mut nearest = None;
                 for (scanned, stmt) in anc.children().enumerate() {
                     if stmt.range().end > use_start {
                         break;
@@ -522,14 +546,12 @@ fn find_binding(
                         // A later statement could rebind the name: unknown, not stale.
                         return Some(Binding::Opaque);
                     }
-                    if stmt.kind().as_ref() == LET_DECLARATION {
-                        if let Some(b) = let_binding(&stmt, name, depth, outer) {
-                            found = Some(b);
-                        }
+                    if stmt.kind().as_ref() == LET_DECLARATION && let_binds(&stmt, name) {
+                        nearest = Some(stmt);
                     }
                 }
-                if found.is_some() {
-                    return found;
+                if let Some(stmt) = nearest {
+                    return let_binding(&stmt, name, depth, outer);
                 }
             }
             // `for x in ..`: the element type is not followed.
@@ -625,23 +647,17 @@ fn condition_binding(
     if condition.range().len() > MAX_PATTERN_BYTES {
         return Some(Binding::Opaque);
     }
-    let lets: Vec<RustNode<'_>> = condition
+    // The last `let` that binds `name` is the one in scope; only it is followed.
+    let (cond, pattern) = condition
         .dfs()
         .filter(|n| n.kind().as_ref() == LET_CONDITION)
-        .collect();
-    let mut found = None;
-    for cond in lets {
-        let Some(pattern) = cond.field("pattern") else {
-            continue;
-        };
-        if pattern_mentions(&pattern, name) {
-            found = Some(
-                unwrap_pattern_binding(&pattern, name, cond.field("value"), depth, outer)
-                    .unwrap_or(Binding::Opaque),
-            );
-        }
-    }
-    found
+        .filter_map(|c| c.field("pattern").map(|p| (c, p)))
+        .filter(|(_, p)| pattern_mentions(p, name))
+        .last()?;
+    Some(
+        unwrap_pattern_binding(&pattern, name, cond.field("value"), depth, outer)
+            .unwrap_or(Binding::Opaque),
+    )
 }
 
 /// `Some(name)` or `Ok(name)` (also `ref`/`mut`): `name` is the inner value of `value`,
@@ -838,6 +854,14 @@ pub(crate) fn generic_param_bound(item: &RustNode<'_>, name: &str) -> Option<Bin
             .find_map(|w| w.field("bounds").and_then(|b| first_bound(&b.text())))
     });
     Some(Binding::Generic(bound))
+}
+
+/// `true` when `stmt` (a `let_declaration`) binds `name`: exactly when [`let_binding`]
+/// returns `Some`, without following the initializer.
+fn let_binds(stmt: &RustNode<'_>, name: &str) -> bool {
+    stmt.field("pattern").is_some_and(|p| {
+        pattern_name(Some(&p)).as_deref() == Some(name) || pattern_mentions(&p, name)
+    })
 }
 
 /// `Some(binding)` when `stmt` (a `let_declaration`) binds `name`, [`Binding::Opaque`]
@@ -1507,7 +1531,10 @@ fn record_call(
     result.calls.push(Call {
         expr: top.text().to_string(),
         method,
-        receiver: expr_to_receiver(&value, 0, outer),
+        receiver: {
+            RECEIVER_STEPS.with(|steps| steps.set(RECEIVER_BUDGET));
+            expr_to_receiver(&value, 0, outer)
+        },
         receiver_text: value.text().to_string(),
         terminal,
         setters,
@@ -1710,5 +1737,41 @@ mod tests {
         assert_eq!(replace_self("Result<Self, E>", "Foo"), "Result<Foo, E>");
         assert_eq!(replace_self("SelfRef", "Foo"), "SelfRef");
         assert_eq!(replace_self("&Self", "Foo"), "&Foo");
+    }
+
+    #[test]
+    fn test_a_spent_receiver_budget_gives_an_unknown_receiver() {
+        let root = Rust.ast_grep("fn f(c: &aws_sdk_s3::Client) { c.list_buckets(); }");
+        let receiver = root
+            .root()
+            .dfs()
+            .find(|n| {
+                n.kind().as_ref() == "identifier"
+                    && n.text() == "c"
+                    && n.parent()
+                        .is_some_and(|p| p.kind().as_ref() == FIELD_EXPRESSION)
+            })
+            .expect("receiver identifier");
+        RECEIVER_STEPS.with(|steps| steps.set(RECEIVER_BUDGET));
+        assert!(matches!(
+            expr_to_receiver(&receiver, 0, None),
+            Receiver::Ident {
+                binding: Some(Binding::Typed(_)),
+                ..
+            }
+        ));
+        RECEIVER_STEPS.with(|steps| steps.set(1));
+        assert!(matches!(
+            expr_to_receiver(&receiver, 0, None),
+            Receiver::Ident {
+                binding: Some(Binding::Opaque),
+                ..
+            }
+        ));
+        RECEIVER_STEPS.with(|steps| steps.set(0));
+        assert!(matches!(
+            expr_to_receiver(&receiver, 0, None),
+            Receiver::Unknown { .. }
+        ));
     }
 }

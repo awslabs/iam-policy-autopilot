@@ -1210,3 +1210,29 @@ async fn test_many_same_named_aliases_do_not_resolve() {
     let code = format!("{aliases}async fn g(c: crate::X) {{ c.get_object().send().await; }}\n");
     assert!(run(&[("m.rs", &code)]).await.is_empty());
 }
+
+// ── regressions: shadowing, use-tree nesting and module paths ────────────────
+
+/// Only the nearest `let` (or `let` condition) that binds a name is followed; following
+/// every earlier one is exponential in the number of rebinding statements.
+#[tokio::test]
+async fn test_repeated_shadowing_stays_bounded() {
+    let lets = "    let c = c;\n".repeat(64);
+    let block = format!(
+        "use aws_sdk_s3::Client;\nfn f(c: &Client) {{\n{lets}    c.list_buckets().send();\n}}\n"
+    );
+    let conds = vec!["let Some(c) = c"; 8].join(" && ");
+    let nested = format!(
+        "use aws_sdk_s3::Client;\nfn g(c: Option<&Client>) {{\n{}    c.head_bucket().send();\n{}}}\n",
+        format!("if {conds} {{\n").repeat(8),
+        "}\n".repeat(8)
+    );
+    let started = std::time::Instant::now();
+    let calls = run(&[("block.rs", &block), ("nested.rs", &nested)]).await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(30),
+        "took {elapsed:?}"
+    );
+    assert_eq!(ops(&calls), ["HeadBucket", "ListBuckets"]);
+}
