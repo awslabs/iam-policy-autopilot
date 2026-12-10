@@ -1165,15 +1165,13 @@ async fn test_large_patterns_bind_to_an_unknown_value() {
 }
 
 #[tokio::test]
-async fn test_crate_roots_and_integration_tests_on_disk() {
+async fn test_crate_roots_and_path_modules_on_disk() {
     let call =
         |op: &str| format!("async fn t(c: &aws_sdk_s3::Client) {{ c.{op}().send().await; }}\n");
     let calls = run_on_disk(&[
         // `build.rs` beside Cargo.toml is a crate root: its `mod tests;` is `tests.rs`.
         ("build.rs", "#[cfg(test)]\nmod tests;\n"),
         ("tests.rs", &call("delete_bucket")),
-        // Integration tests under `tests/` beside Cargo.toml are test code.
-        ("tests/it.rs", &call("delete_object")),
         // `#[path]` marks only its target file.
         (
             "src/lib.rs",
@@ -1184,6 +1182,21 @@ async fn test_crate_roots_and_integration_tests_on_disk() {
     ])
     .await;
     assert_eq!(ops(&calls), ["HeadBucket"]);
+}
+
+/// An integration test under `tests/` beside Cargo.toml carries no test attribute; the
+/// caller named the file, so it is analyzed.
+#[tokio::test]
+async fn test_integration_tests_under_tests_dir_are_analyzed() {
+    let call =
+        |op: &str| format!("async fn t(c: &aws_sdk_s3::Client) {{ c.{op}().send().await; }}\n");
+    let calls = run_on_disk(&[
+        ("src/lib.rs", &call("head_bucket")),
+        ("tests/it.rs", &call("delete_object")),
+        ("tests/common/mod.rs", &call("put_object")),
+    ])
+    .await;
+    assert_eq!(ops(&calls), ["DeleteObject", "HeadBucket", "PutObject"]);
 }
 
 #[tokio::test]

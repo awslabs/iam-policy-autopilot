@@ -29,7 +29,9 @@
 //!    is not enough.
 //!
 //! Code in test-only modules is skipped, both inline (`#[cfg(test)] mod tests { .. }`)
-//! and out of line (`#[cfg(test)] mod tests;` makes `tests.rs` / `tests/mod.rs` test code).
+//! and out of line (`#[cfg(test)] mod tests;` makes `tests.rs` / `tests/mod.rs` test code;
+//! each such file is logged). Integration tests under a crate's `tests/` directory are
+//! analyzed like any other file the caller names: no attribute marks them as test code.
 //!
 //! Operation names are matched case- and underscore-insensitively (see [`naming`]).
 //!
@@ -240,22 +242,6 @@ fn is_root_or_mod_rs(file: &Path) -> bool {
     }
 }
 
-/// `true` for a file under a crate's integration-test directory (`tests/` beside the
-/// file's nearest `Cargo.toml`), which only `cargo test` builds.
-fn is_integration_test(file: &Path) -> bool {
-    // Judged by the file's nearest Cargo.toml: `tests/` must be that crate's own.
-    for dir in file.ancestors().skip(1) {
-        if dir.join("Cargo.toml").is_file() {
-            return file
-                .strip_prefix(dir)
-                .ok()
-                .and_then(|rel| rel.components().next())
-                .is_some_and(|c| c.as_os_str() == "tests");
-        }
-    }
-    false
-}
-
 impl TestFiles {
     fn new(decls: &[TestModDecl]) -> Self {
         let mut files = HashSet::new();
@@ -289,12 +275,16 @@ impl TestFiles {
         if let Some(known) = self.decided.borrow().get(file) {
             return *known;
         }
-        let test = is_integration_test(file) || {
-            !self.files.is_empty() && {
-                let file = normalize(file);
-                self.files.contains(file.as_path()) || self.dirs.iter().any(|d| file.starts_with(d))
-            }
+        let test = !self.files.is_empty() && {
+            let file = normalize(file);
+            self.files.contains(file.as_path()) || self.dirs.iter().any(|d| file.starts_with(d))
         };
+        if test {
+            log::info!(
+                "Skipping {}: a `#[cfg(test)] mod` declaration makes it test-only code",
+                file.display()
+            );
+        }
         self.decided.borrow_mut().insert(file.to_path_buf(), test);
         test
     }
