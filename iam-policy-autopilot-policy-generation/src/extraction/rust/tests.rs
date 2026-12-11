@@ -1317,3 +1317,35 @@ async fn test_module_path_calls_resolve_only_in_that_module() {
         ]
     );
 }
+
+/// `super::`, `crate::` and `use`-imported functions resolve in the module they name, also
+/// through nested inline modules; an import from a module that is not analyzed is unknown.
+#[tokio::test]
+async fn test_relative_and_imported_module_paths_resolve_in_their_module() {
+    let calls = run(&[
+        (
+            "src/lib.rs",
+            "pub mod a;\npub mod x;\npub fn root() -> aws_sdk_s3::Client { todo!() }\nmod aws {\n    pub mod s3 {\n        pub fn client() -> aws_sdk_s3::Client { todo!() }\n    }\n}\n",
+        ),
+        ("src/a.rs", "pub mod b;\npub fn make() -> aws_sdk_s3::Client { todo!() }\n"),
+        (
+            "src/x.rs",
+            "pub fn make() -> aws_sdk_sqs::Client { todo!() }\npub fn root() -> aws_sdk_sqs::Client { todo!() }\npub fn build() -> aws_sdk_sqs::Client { todo!() }\n",
+        ),
+        (
+            "src/a/b.rs",
+            "use vendor::build;\nuse crate::a::make as own_make;\nasync fn f() {\n    super::make().list_buckets().send().await;\n    crate::root().head_bucket().send().await;\n    own_make().get_object().send().await;\n    build().purge_queue().send().await;\n    crate::aws::s3::client().put_object().send().await;\n}\n",
+        ),
+    ])
+    .await;
+    let s3 = |op: &str, line: usize| (op.to_string(), vec!["s3".to_string()], line);
+    assert_eq!(
+        summary(&calls),
+        vec![
+            s3("GetObject", 6),
+            s3("HeadBucket", 5),
+            s3("ListBuckets", 4),
+            s3("PutObject", 8),
+        ]
+    );
+}

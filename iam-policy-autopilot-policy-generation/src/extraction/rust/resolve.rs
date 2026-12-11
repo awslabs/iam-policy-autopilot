@@ -99,6 +99,8 @@ pub(crate) struct Resolver<'a> {
     aliases_by_name: HashMap<&'a str, Vec<&'a TypeAlias>>,
     fields_by_struct: HashMap<&'a str, Vec<&'a StructField>>,
     fns_by_name: HashMap<&'a str, Vec<&'a FnSig>>,
+    /// Free functions by name, with the module location of each (see [`module_location`]).
+    free_fns_by_name: HashMap<&'a str, Vec<(&'a FnSig, Vec<String>)>>,
     local_types: HashSet<&'a str>,
     local_types_by_file: HashMap<&'a Path, HashSet<&'a str>>,
     mods_by_file: HashMap<&'a Path, Vec<&'a ModRange>>,
@@ -145,6 +147,16 @@ impl<'a> Resolver<'a> {
         for m in &ir.mods {
             mods_by_file.entry(m.file.as_path()).or_default().push(m);
         }
+        let mut free_fns_by_name: HashMap<&str, Vec<(&FnSig, Vec<String>)>> = HashMap::new();
+        for f in ir.fns.iter().filter(|f| f.owner.is_none()) {
+            let mods = mods_by_file
+                .get(f.file.as_path())
+                .map_or(&[][..], Vec::as_slice);
+            free_fns_by_name
+                .entry(f.name.as_str())
+                .or_default()
+                .push((f, module_location(&f.file, f.offset, mods)));
+        }
         let mut derefs_by_type: HashMap<&str, Vec<&DerefTarget>> = HashMap::new();
         for d in &ir.derefs {
             derefs_by_type
@@ -176,6 +188,7 @@ impl<'a> Resolver<'a> {
             aliases_by_name,
             fields_by_struct,
             fns_by_name,
+            free_fns_by_name,
             local_types: ir.local_types.iter().map(|t| t.name.as_str()).collect(),
             local_types_by_file,
             mods_by_file,
@@ -469,17 +482,12 @@ impl<'a> Resolver<'a> {
 
     /// The innermost inline module body of `file` that contains `pos`.
     fn module_of(&self, file: &Path, pos: usize) -> Option<(usize, usize)> {
-        self.inline_module_at(file, pos).map(|m| m.range)
-    }
-
-    /// The innermost inline `mod` of `file` whose body contains `pos`.
-    fn inline_module_at(&self, file: &Path, pos: usize) -> Option<&'a ModRange> {
         self.mods_by_file
             .get(file)?
             .iter()
-            .copied()
-            .filter(|m| m.range.0 <= pos && pos < m.range.1)
-            .min_by_key(|m| m.range.1 - m.range.0)
+            .map(|m| m.range)
+            .filter(|(s, e)| *s <= pos && pos < *e)
+            .min_by_key(|(s, e)| e - s)
     }
 
     /// `true` when binding `u` of `file` is in scope at byte `pos`.
@@ -582,7 +590,16 @@ impl<'a> Resolver<'a> {
             return Resolved::Unknown;
         };
         if type_path.is_empty() {
-            // Free function, possibly imported (`use crate::clients::make_client;`).
+            // Imported (`use crate::clients::make_client;`): a function of that module.
+            if let Some(b) = self.binding_at(site, fn_name) {
+                if let Some((name, module)) = b.path.split_last() {
+                    if !module.is_empty() {
+                        let at = Site::at(&b.file, b.offset);
+                        return self.module_fn_return(name, module, at, depth + 1);
+                    }
+                }
+            }
+            // A free function of the analyzed sources.
             return self.fn_return(fn_name, None, site, depth + 1);
         }
         let canonical = self.canonical_path(type_path, site);
@@ -614,12 +631,13 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// The return type of free function `name` of module `module` (a path as written,
-    /// `use` expanded): a function at file level of the module's file (`a::b` is `a/b.rs`
-    /// or `a/b/mod.rs`) or in an inline `mod b` (of a file of module `a`). A path that
-    /// names no analyzed module, such as another crate's, is `Unknown`, so a same-named
-    /// function elsewhere cannot pin the call to its service. A path of only
-    /// `crate`/`self`/`super` takes any free function of that name.
+    /// The return type of free function `name` of module path `module` (as written at
+    /// `site`, `use` expanded). Only functions of that module count: `self::`/`super::`
+    /// paths name one module exactly, `crate::f` a crate root (`lib.rs`, `main.rs`), and any
+    /// other path a module whose location ends with it (`a::b` is `a/b.rs`, `a/b/mod.rs` or
+    /// an inline `mod b` in module `a`). A path that names no analyzed module, such as
+    /// another crate's, is `Unknown`, so a same-named function elsewhere cannot pin the
+    /// call to its service.
     fn module_fn_return(
         &self,
         name: &str,
@@ -627,27 +645,42 @@ impl<'a> Resolver<'a> {
         site: Site<'_>,
         depth: usize,
     ) -> Resolved {
-        let relative = module
+        let segs: Vec<&str> = module
             .iter()
-            .take_while(|s| matches!(s.as_str(), "crate" | "self" | "super"))
-            .count();
-        let module = &module[relative..];
-        let Some((last, parent)) = module.split_last() else {
-            return self.fn_return(name, None, site, depth);
+            .map(|s| s.strip_prefix("r#").unwrap_or(s))
+            .collect();
+        let target = match segs.as_slice() {
+            ["crate"] => Target::CrateRoot,
+            ["crate", rest @ ..] => Target::Suffix(rest.iter().map(|s| (*s).to_string()).collect()),
+            [first, ..] if matches!(*first, "self" | "super") => {
+                let mods = self
+                    .mods_by_file
+                    .get(site.file)
+                    .map_or(&[][..], Vec::as_slice);
+                let mut exact = module_location(site.file, site.pos.unwrap_or(0), mods);
+                let mut rest = segs.as_slice();
+                while let Some((first, tail)) = rest.split_first() {
+                    match *first {
+                        "self" => {}
+                        "super" => {
+                            exact.pop();
+                        }
+                        _ => break,
+                    }
+                    rest = tail;
+                }
+                exact.extend(rest.iter().map(|s| (*s).to_string()));
+                Target::Exact(exact)
+            }
+            _ => Target::Suffix(segs.iter().map(|s| (*s).to_string()).collect()),
         };
         agree(
-            self.fns_by_name
+            self.free_fns_by_name
                 .get(name)
                 .into_iter()
                 .flatten()
-                .filter(|f| f.owner.is_none())
-                .filter(|f| match self.inline_module_at(&f.file, f.offset) {
-                    None => file_holds_module(&f.file, module),
-                    Some(m) => {
-                        m.name == *last && (parent.is_empty() || file_holds_module(&f.file, parent))
-                    }
-                })
-                .map(|f| {
+                .filter(|(f, loc)| target.holds(f, loc))
+                .map(|(f, _)| {
                     self.resolve_type_text(&f.return_type, Site::at(&f.file, f.offset), depth + 1)
                 })
                 .collect(),
@@ -698,15 +731,54 @@ fn file_is_module(file: &Path, module: &[String]) -> bool {
     stem == Some(last.as_str()) || (stem == Some("mod") && parent == Some(last.as_str()))
 }
 
-/// `true` when `file` is the file of module path `module`: `a::b` is `a/b.rs` or
-/// `a/b/mod.rs` (the path's last directories must match).
-fn file_holds_module(file: &Path, module: &[String]) -> bool {
-    let no_ext = file.with_extension("");
-    let mut parts: Vec<&str> = no_ext.iter().rev().filter_map(|c| c.to_str()).collect();
-    if parts.first() == Some(&"mod") {
-        parts.remove(0);
+/// The module a path call names, as a test on a function's module location.
+enum Target {
+    /// `crate::f`: a crate root (`lib.rs`, `main.rs`) at file level.
+    CrateRoot,
+    /// `self::`/`super::` paths: exactly this location.
+    Exact(Vec<String>),
+    /// Any other path: a location that ends with these segments.
+    Suffix(Vec<String>),
+}
+
+impl Target {
+    /// `true` when free function `f`, at module location `loc`, is in the named module.
+    fn holds(&self, f: &FnSig, loc: &[String]) -> bool {
+        match self {
+            Self::CrateRoot => {
+                let stem = f.file.file_stem().and_then(|s| s.to_str());
+                matches!(stem, Some("lib" | "main"))
+                    && loc.len() == module_location(&f.file, 0, &[]).len()
+            }
+            Self::Exact(exact) => loc == exact.as_slice(),
+            Self::Suffix(suffix) => loc.ends_with(suffix),
+        }
     }
-    module.len() <= parts.len() && module.iter().rev().zip(&parts).all(|(m, p)| m == p)
+}
+
+/// Module location of byte `pos` of `file`, as path components: the file's directories
+/// and stem (`mod.rs`, `lib.rs` and `main.rs` stand for their directory), then the names of
+/// the inline `mod`s of `mods` around `pos`, outermost first.
+fn module_location(file: &Path, pos: usize, mods: &[&ModRange]) -> Vec<String> {
+    let mut parts: Vec<String> = file
+        .with_extension("")
+        .iter()
+        .map(|c| c.to_string_lossy().into_owned())
+        .collect();
+    if parts
+        .last()
+        .is_some_and(|l| matches!(l.as_str(), "mod" | "lib" | "main"))
+    {
+        parts.pop();
+    }
+    let mut around: Vec<&ModRange> = mods
+        .iter()
+        .copied()
+        .filter(|m| m.file == file && m.range.0 <= pos && pos < m.range.1)
+        .collect();
+    around.sort_by_key(|m| m.range.0);
+    parts.extend(around.into_iter().map(|m| m.name.clone()));
+    parts
 }
 
 /// Files that may declare the module of `file`: for `src/a/b.rs` (or `src/a/b/mod.rs`)
