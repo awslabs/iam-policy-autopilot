@@ -1258,20 +1258,28 @@ async fn test_repeated_shadowing_stays_bounded() {
     let block = format!(
         "use aws_sdk_s3::Client;\nfn f(c: &Client) {{\n{lets}    c.list_buckets().send();\n}}\n"
     );
-    let conds = vec!["let Some(c) = c"; 8].join(" && ");
+    let conds = ["let Some(c) = c"; 8].join(" && ");
     let nested = format!(
         "use aws_sdk_s3::Client;\nfn g(c: Option<&Client>) {{\n{}    c.head_bucket().send();\n{}}}\n",
         format!("if {conds} {{\n").repeat(8),
         "}\n".repeat(8)
     );
     let started = std::time::Instant::now();
-    let calls = run(&[("block.rs", &block), ("nested.rs", &nested)]).await;
+    // The nearest `let` wins over the parameter it shadows: `c` is the client here, so the
+    // call is pinned to S3 without a `.send()`.
+    let near = "struct Local;\nfn h(c: &Local, s3: &aws_sdk_s3::Client) {\n    let c = s3;\n    let c = c;\n    c.delete_bucket();\n}\n";
+    let calls = run(&[
+        ("block.rs", &block),
+        ("nested.rs", &nested),
+        ("near.rs", near),
+    ])
+    .await;
     let elapsed = started.elapsed();
     assert!(
         elapsed < std::time::Duration::from_secs(30),
         "took {elapsed:?}"
     );
-    assert_eq!(ops(&calls), ["HeadBucket", "ListBuckets"]);
+    assert_eq!(ops(&calls), ["DeleteBucket", "HeadBucket", "ListBuckets"]);
 }
 
 /// A `use` tree nested past the depth cap contributes no bindings and does not overflow
@@ -1292,6 +1300,34 @@ async fn test_deeply_nested_use_trees_stay_bounded() {
         "took {elapsed:?}"
     );
     assert_eq!(ops(&calls), ["ListBuckets", "SendMessage"]);
+}
+
+/// Number of `use` bindings extracted from `code`.
+async fn use_bindings(code: String) -> usize {
+    let source = SourceFile::with_language(PathBuf::from("m.rs"), code, Language::Rust);
+    let ir = extract(&RustLanguageExtractor, vec![source])
+        .await
+        .expect("extract succeeds");
+    ir.uses.len()
+}
+
+/// `use` lists are followed 16 deep; a list nested deeper adds no bindings.
+#[tokio::test]
+async fn test_use_lists_past_the_depth_cap_add_no_bindings() {
+    let nested = |k: usize| format!("use {}X{};\n", "a::{".repeat(k), "}".repeat(k));
+    assert_eq!(use_bindings(nested(16)).await, 1);
+    assert_eq!(use_bindings(nested(17)).await, 0);
+}
+
+/// A `use` declaration larger than the size cap adds no bindings: each binding copies the
+/// path before its list, so a long path over a long list would cost their product.
+#[tokio::test]
+async fn test_oversized_use_declarations_add_no_bindings() {
+    let items: Vec<String> = (0..1000).map(|i| format!("x{i}")).collect();
+    let big = format!("use {}::{{{}}};\n", "a".repeat(20_000), items.join(", "));
+    let small = format!("use a::{{{}}};\n", items.join(", "));
+    assert_eq!(use_bindings(small).await, 1000);
+    assert_eq!(use_bindings(big).await, 0);
 }
 
 /// `module::f()` resolves only through a function of that module (its file or an inline

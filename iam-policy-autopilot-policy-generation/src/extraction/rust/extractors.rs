@@ -116,6 +116,11 @@ const NON_EVALUATING_MACROS: &[&str] = &[
     "parse_quote_spanned",
 ];
 
+/// `use` declarations larger than this add no bindings. Each binding copies the path
+/// before its list, so a long path over a long list costs their product; real
+/// declarations are a few hundred bytes.
+const MAX_USE_BYTES: usize = 16 * 1024;
+
 /// Nesting of `use` lists followed (`use a::{b::{C}};` has two); a list nested deeper
 /// adds no bindings. Bounds recursion on crafted input; real code nests two or three.
 const MAX_USE_LIST_DEPTH: usize = 16;
@@ -924,6 +929,9 @@ impl SdkExtractor<Rust> for RustUseExtractor {
     ) {
         let node = node_match.get_node();
         if is_test_code(node) {
+            return;
+        }
+        if node.range().len() > MAX_USE_BYTES {
             return;
         }
         if let Some(arg) = node.field("argument") {
