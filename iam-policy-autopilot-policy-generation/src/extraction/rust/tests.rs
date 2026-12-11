@@ -1385,3 +1385,62 @@ async fn test_relative_and_imported_module_paths_resolve_in_their_module() {
         ]
     );
 }
+
+/// `true` when analyzing `code` finishes within 30 s (the walk up from each node must not
+/// be quadratic in the nesting depth).
+async fn finishes_quickly(code: &str) -> Vec<SdkMethodCall> {
+    let started = std::time::Instant::now();
+    let calls = run(&[("m.rs", code)]).await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(30),
+        "took {elapsed:?}"
+    );
+    calls
+}
+
+#[tokio::test]
+async fn test_deeply_nested_sdk_use_lists_stay_bounded() {
+    let depth = 10_000;
+    let code = format!(
+        "use {}Client{};\n",
+        "aws_sdk_s3::{".repeat(depth),
+        "}".repeat(depth)
+    );
+    assert!(finishes_quickly(&code).await.is_empty());
+}
+
+#[tokio::test]
+async fn test_deeply_nested_cfg_predicates_stay_bounded() {
+    let depth = 10_000;
+    let code = format!(
+        "#[cfg({}test{}]\nasync fn f(c: &aws_sdk_s3::Client) {{ c.list_buckets().send().await; }}\n",
+        "all(".repeat(depth),
+        ")".repeat(depth + 1)
+    );
+    finishes_quickly(&code).await;
+}
+
+#[tokio::test]
+async fn test_deeply_nested_blocks_stay_bounded() {
+    let depth = 10_000;
+    let code = format!(
+        "fn f(c: &aws_sdk_s3::Client) {{ {}{} }}\n",
+        "c.list_buckets(); {".repeat(depth),
+        "}".repeat(depth)
+    );
+    assert!(!finishes_quickly(&code).await.is_empty());
+}
+
+/// The nesting cap leaves code below it alone: a builder chain with 200 setters inside 200
+/// nested blocks puts its operation call about 800 levels deep, and it is still found.
+#[tokio::test]
+async fn test_calls_below_the_nesting_cap_are_found() {
+    let code = format!(
+        "use aws_sdk_s3::Client;\nasync fn f(c: &Client) {{ {}c.put_object(){}.send().await;{} }}\n",
+        "{ ".repeat(200),
+        ".bucket(\"b\")".repeat(200),
+        " }".repeat(200)
+    );
+    assert_eq!(ops(&run(&[("m.rs", &code)]).await), ["PutObject"]);
+}

@@ -345,6 +345,7 @@ fn production_ir(ir: &ExtractionResult, test_files: &TestFiles) -> ExtractionRes
         helpers: Vec::new(),
         mods: ir.mods.iter().filter(|m| keep(&m.file)).cloned().collect(),
         test_mods: Vec::new(),
+        scan: None,
         derefs: ir
             .derefs
             .iter()

@@ -218,6 +218,22 @@ pub(crate) struct ExtractionResult {
     pub(crate) mods: Vec<ModRange>,
     pub(crate) test_mods: Vec<TestModDecl>,
     pub(crate) derefs: Vec<DerefTarget>,
+    /// Per file, while it is scanned: where its test-only code and its too deeply nested
+    /// code are (made on the file's first match; not merged across files).
+    pub(crate) scan: Option<FileScan>,
+}
+
+/// Byte ranges of disjoint subtrees of a syntax tree, in order.
+#[derive(Debug, Default)]
+pub(crate) struct NodeRanges(pub(crate) Vec<(usize, usize)>);
+
+/// One walk over a file's syntax tree.
+#[derive(Debug, Default)]
+pub(crate) struct FileScan {
+    /// Outermost subtrees that are test-only code.
+    pub(crate) test_code: NodeRanges,
+    /// Outermost subtrees that start too deep to analyze.
+    pub(crate) too_deep: NodeRanges,
 }
 
 impl IrExtend for ExtractionResult {

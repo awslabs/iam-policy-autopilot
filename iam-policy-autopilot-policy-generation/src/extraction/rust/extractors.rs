@@ -40,8 +40,9 @@ use ast_grep_language::{LanguageExt, Rust};
 use crate::extraction::framework::SdkExtractor;
 use crate::extraction::rust::resolve::generic_args;
 use crate::extraction::rust::types::{
-    Binding, Call, CrateRef, CredentialHelper, DerefTarget, ExtractionResult, FnSig, LocalType,
-    ModRange, Receiver, StructField, Terminal, TestModDecl, TypeAlias, UseBinding,
+    Binding, Call, CrateRef, CredentialHelper, DerefTarget, ExtractionResult, FileScan, FnSig,
+    LocalType, ModRange, NodeRanges, Receiver, StructField, Terminal, TestModDecl, TypeAlias,
+    UseBinding,
 };
 use crate::extraction::{Parameter, ParameterValue};
 use crate::Location;
@@ -115,6 +116,13 @@ const NON_EVALUATING_MACROS: &[&str] = &[
     "parse_quote",
     "parse_quote_spanned",
 ];
+
+/// Syntax nodes nested deeper than this are not analyzed. Looking up from a node (test
+/// attributes, bindings, the enclosing `impl`) is linear in its depth, so without a cap a
+/// file of deeply nested blocks or `use` lists costs its node count times its depth. Real
+/// code stays far below: a 200-setter builder chain inside 200 nested blocks puts its
+/// operation call about 800 deep.
+const MAX_NODE_DEPTH: usize = 1024;
 
 /// `use` declarations larger than this add no bindings. Each binding copies the path
 /// before its list, so a long path over a long list costs their product; real
@@ -225,7 +233,7 @@ pub(crate) fn is_test_attribute(text: &str) -> bool {
         .trim_start_matches('[')
         .trim_end_matches(']');
     if let Some(predicate) = inner.strip_prefix("cfg(").and_then(|r| r.strip_suffix(')')) {
-        return cfg_implies_test(predicate);
+        return cfg_implies_test(predicate, 0);
     }
     // `test`, `tokio::test`, `test_log::test`, `rstest`, `rstest::rstest`,
     // `test_case`, `test_case::test_case`.
@@ -234,16 +242,26 @@ pub(crate) fn is_test_attribute(text: &str) -> bool {
     matches!(last, "test" | "rstest" | "test_case")
 }
 
+/// Nesting of `all(..)` followed in a `cfg` predicate; a deeper predicate is not test-only.
+/// Bounds recursion on crafted input; real predicates nest one or two.
+const MAX_CFG_DEPTH: usize = 16;
+
 /// `true` when a `cfg` predicate (whitespace removed) can only hold in a test build:
 /// `test`, or `all(..)` with such an argument. `any(test, ..)` and `not(test)` do not.
-fn cfg_implies_test(predicate: &str) -> bool {
+/// `depth` is the number of `all(..)` around `predicate`.
+fn cfg_implies_test(predicate: &str, depth: usize) -> bool {
     if predicate == "test" {
         return true;
     }
-    predicate
-        .strip_prefix("all(")
-        .and_then(|r| r.strip_suffix(')'))
-        .is_some_and(|args| split_args(args).iter().any(|a| cfg_implies_test(a)))
+    depth < MAX_CFG_DEPTH
+        && predicate
+            .strip_prefix("all(")
+            .and_then(|r| r.strip_suffix(')'))
+            .is_some_and(|args| {
+                split_args(args)
+                    .iter()
+                    .any(|a| cfg_implies_test(a, depth + 1))
+            })
 }
 
 /// Split on commas at parenthesis depth zero.
@@ -267,58 +285,129 @@ fn split_args(text: &str) -> Vec<String> {
     out
 }
 
-/// `true` when `node` sits in test-only code (see the module docs).
-pub(crate) fn is_test_code(node: &RustNode<'_>) -> bool {
-    for anc in std::iter::once(node.clone()).chain(node.ancestors()) {
-        match anc.kind().as_ref() {
-            "function_item"
-            | "mod_item"
-            | "impl_item"
-            | "struct_item"
-            | "trait_item"
-            | "enum_item"
-            | "use_declaration"
-            | "type_item"
-            | "const_item"
-            | "static_item"
-            | "let_declaration"
-            | "expression_statement"
-            | "macro_invocation" => {
-                let mut prev = anc.prev();
-                while let Some(p) = prev {
-                    match p.kind().as_ref() {
-                        "attribute_item" => {
-                            if is_test_attribute(&p.text()) {
-                                return true;
-                            }
-                        }
-                        "line_comment" | "block_comment" => {}
-                        _ => break,
+/// Node kinds an outer attribute can mark as test-only code.
+const ATTRIBUTED_KINDS: &[&str] = &[
+    "function_item",
+    "mod_item",
+    "impl_item",
+    "struct_item",
+    "trait_item",
+    "enum_item",
+    "use_declaration",
+    "type_item",
+    "const_item",
+    "static_item",
+    "let_declaration",
+    "expression_statement",
+    "macro_invocation",
+];
+
+impl NodeRanges {
+    /// `true` when `node` lies inside one of the ranges (they are disjoint and in order).
+    fn contains(&self, node: &RustNode<'_>) -> bool {
+        let r = node.range();
+        let i = self.0.partition_point(|(start, _)| *start <= r.start);
+        i > 0 && r.end <= self.0[i - 1].1
+    }
+}
+
+impl FileScan {
+    /// One cursor walk over the tree under `root` (no recursion, and no per-node walk up
+    /// the tree, which tree-sitter makes linear in the depth): the outermost subtrees that
+    /// start deeper than [`MAX_NODE_DEPTH`] (not entered), and the outermost items marked
+    /// test-only by an attribute directly before them (comments aside), or the whole file
+    /// for a leading `#![cfg(test)]`.
+    fn of(root: &RustNode<'_>) -> Self {
+        let source = root.text();
+        let text = |start: usize, end: usize| source.get(start..end).unwrap_or("");
+        let mut scan = Self::default();
+        let mut cursor = root.get_inner_node().walk();
+        let top = cursor.node();
+        let mut leading = top.walk();
+        let file_is_test = top
+            .children(&mut leading)
+            .take_while(|c| {
+                matches!(
+                    c.kind(),
+                    INNER_ATTRIBUTE_ITEM | LINE_COMMENT | BLOCK_COMMENT
+                )
+            })
+            .any(|c| {
+                c.kind() == INNER_ATTRIBUTE_ITEM
+                    && is_test_attribute(text(c.start_byte(), c.end_byte()))
+            });
+        if file_is_test {
+            scan.test_code.0.push((top.start_byte(), top.end_byte()));
+        }
+        // Per open level: whether the run of attributes before the current node marks it.
+        let mut marked = vec![false];
+        loop {
+            let n = cursor.node();
+            let depth = marked.len() - 1;
+            // An attributed item is recorded whole; nothing inside it needs a range.
+            let marks_test = !file_is_test && marked[depth] && ATTRIBUTED_KINDS.contains(&n.kind());
+            if marks_test {
+                scan.test_code.0.push((n.start_byte(), n.end_byte()));
+            }
+            if depth >= MAX_NODE_DEPTH {
+                scan.too_deep.0.push((n.start_byte(), n.end_byte()));
+            } else if !marks_test && cursor.goto_first_child() {
+                marked.push(false);
+                continue;
+            }
+            loop {
+                let n = cursor.node();
+                let depth = marked.len() - 1;
+                marked[depth] = match n.kind() {
+                    "attribute_item" => {
+                        marked[depth] || is_test_attribute(text(n.start_byte(), n.end_byte()))
                     }
-                    prev = p.prev();
+                    LINE_COMMENT | BLOCK_COMMENT => marked[depth],
+                    _ => false,
+                };
+                if cursor.goto_next_sibling() {
+                    break;
                 }
+                if !cursor.goto_parent() {
+                    return scan;
+                }
+                marked.pop();
             }
-            // Inner attributes come before any item, so only the leading children are
-            // read (reading them all would make this linear in the file's items).
-            "source_file"
-                if anc
-                    .children()
-                    .take_while(|c| {
-                        matches!(
-                            c.kind().as_ref(),
-                            INNER_ATTRIBUTE_ITEM | LINE_COMMENT | BLOCK_COMMENT
-                        )
-                    })
-                    .any(|c| {
-                        c.kind().as_ref() == INNER_ATTRIBUTE_ITEM && is_test_attribute(&c.text())
-                    }) =>
-            {
-                return true;
-            }
-            _ => {}
         }
     }
-    false
+}
+
+/// The scan of the file `node` belongs to, made on the file's first match. A file with
+/// code nested too deep to analyze is logged once.
+fn file_scan<'r>(
+    node: &RustNode<'_>,
+    file: &Path,
+    result: &'r mut ExtractionResult,
+) -> &'r FileScan {
+    result.scan.get_or_insert_with(|| {
+        let scan = FileScan::of(&node.root().root());
+        if !scan.too_deep.0.is_empty() {
+            log::warn!(
+                "{}: code nested more than {MAX_NODE_DEPTH} levels deep is not analyzed",
+                file.display()
+            );
+        }
+        scan
+    })
+}
+
+/// `true` when `node` is nested deeper than [`MAX_NODE_DEPTH`]; such nodes are skipped.
+fn too_deep(node: &RustNode<'_>, file: &Path, result: &mut ExtractionResult) -> bool {
+    file_scan(node, file, result).too_deep.contains(node)
+}
+
+/// `true` when `node` sits in test-only code (see the module docs).
+pub(crate) fn is_test_code(
+    node: &RustNode<'_>,
+    file: &Path,
+    result: &mut ExtractionResult,
+) -> bool {
+    file_scan(node, file, result).test_code.contains(node)
 }
 
 /// Path of a type as written, without generics or references: `&'a Foo<T>` -> `Foo`,
@@ -928,7 +1017,10 @@ impl SdkExtractor<Rust> for RustUseExtractor {
         result: &mut ExtractionResult,
     ) {
         let node = node_match.get_node();
-        if is_test_code(node) {
+        if too_deep(node, &source_file.path, result) {
+            return;
+        }
+        if is_test_code(node, &source_file.path, result) {
             return;
         }
         if node.range().len() > MAX_USE_BYTES {
@@ -1086,6 +1178,9 @@ pattern: $RS_ITEM"
         result: &mut ExtractionResult,
     ) {
         let node = node_match.get_node();
+        if too_deep(node, &source_file.path, result) {
+            return;
+        }
         let file = source_file.path.clone();
         if node.kind().as_ref() == MOD_ITEM && node.field("body").is_none() {
             // `#[cfg(test)] mod tests;`: the module's own file is test code. Checked before
@@ -1102,7 +1197,7 @@ pattern: $RS_ITEM"
             }
             return;
         }
-        if is_test_code(node) {
+        if is_test_code(node, &source_file.path, result) {
             return;
         }
         if node.kind().as_ref() == IMPL_ITEM {
@@ -1320,7 +1415,10 @@ impl SdkExtractor<Rust> for RustCrateRefExtractor {
         result: &mut ExtractionResult,
     ) {
         let node = node_match.get_node();
-        if is_test_code(node) {
+        if too_deep(node, &source_file.path, result) {
+            return;
+        }
+        if is_test_code(node, &source_file.path, result) {
             return;
         }
         if let Some(module) = node.text().strip_prefix("aws_sdk_") {
@@ -1359,10 +1457,24 @@ fn names_client(node: &RustNode<'_>) -> bool {
         "scoped_identifier" | "scoped_type_identifier" if is_path_of_parent => parent
             .field("name")
             .is_some_and(|n| matches!(n.text().as_ref(), "Client" | "client")),
+        // Only the first segment of each item of the list is read (`{Client as S3}`,
+        // `{client::Waiters}`, `{self, types::Object}`), so a long or deeply nested list
+        // costs its item count for each crate name in it, not its whole text.
         "scoped_use_list" if is_path_of_parent => parent.field("list").is_some_and(|l| {
-            l.text()
-                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .any(|w| matches!(w, "Client" | "client" | "self"))
+            l.children().filter(Node::is_named).any(|item| {
+                let head = match item.kind().as_ref() {
+                    "use_as_clause" | "scoped_identifier" | "scoped_use_list" => item.field("path"),
+                    _ => Some(item),
+                };
+                head.is_some_and(|h| {
+                    let text = h.text();
+                    let first = text
+                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .next()
+                        .unwrap_or("");
+                    matches!(first, "Client" | "client" | "self")
+                })
+            })
         }),
         "use_declaration" | "use_as_clause" => true,
         _ => false,
@@ -1395,6 +1507,9 @@ has:
         result: &mut ExtractionResult,
     ) {
         let node = node_match.get_node();
+        if too_deep(node, &source_file.path, result) {
+            return;
+        }
         record_call(node, &source_file.path, None, None, result);
     }
 }
@@ -1487,7 +1602,7 @@ fn record_call(
     let method = field.text().to_string();
     if NON_OPERATION_METHODS.contains(&method.as_str())
         || receiver_call_links(&value, MAX_RECEIVER_CALL_LINKS) > MAX_RECEIVER_CALL_LINKS
-        || (outer.is_none() && is_test_code(node))
+        || (outer.is_none() && is_test_code(node, file, result))
     {
         return;
     }
@@ -1580,7 +1695,10 @@ impl SdkExtractor<Rust> for RustMacroExtractor {
         result: &mut ExtractionResult,
     ) {
         let node = node_match.get_node();
-        if is_test_code(node) {
+        if too_deep(node, &source_file.path, result) {
+            return;
+        }
+        if is_test_code(node, &source_file.path, result) {
             return;
         }
         extract_macro_calls(node, node, &source_file.path, None, 0, result);
@@ -1642,7 +1760,11 @@ fn extract_macro_calls(
         prefix_cols: prefix.chars().count(),
     };
     let snippet = Rust.ast_grep(format!("{prefix}{body}{suffix}"));
+    let deep = FileScan::of(&snippet.root()).too_deep;
     for n in snippet.root().dfs() {
+        if deep.contains(&n) {
+            continue;
+        }
         match n.kind().as_ref() {
             "call_expression" => record_call(&n, file, Some(outer), Some(&map), result),
             "macro_invocation" => {
@@ -1683,7 +1805,10 @@ has:
         result: &mut ExtractionResult,
     ) {
         let node = node_match.get_node();
-        if is_test_code(node) {
+        if too_deep(node, &source_file.path, result) {
+            return;
+        }
+        if is_test_code(node, &source_file.path, result) {
             return;
         }
         let Some(function) = node.field("function") else {
