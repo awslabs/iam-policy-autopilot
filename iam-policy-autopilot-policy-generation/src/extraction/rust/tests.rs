@@ -1492,3 +1492,104 @@ async fn test_deeply_nested_test_code_inside_macro_bodies_stays_bounded() {
     );
     assert!(finishes_quickly(&code).await.is_empty());
 }
+
+/// `crate::` paths are anchored at the caller's crate root, which is also each file under
+/// `tests/` or `src/bin/`; a bare `x::f()` names a child module or a crate, not any module
+/// called `x`.
+#[tokio::test]
+async fn test_module_paths_are_anchored_at_the_crate_root() {
+    let calls = run(&[
+        ("src/lib.rs", "pub mod a;\npub mod c;\npub mod x;\n"),
+        ("src/a.rs", "pub mod b;\n"),
+        ("src/a/b.rs", "pub fn make() -> aws_sdk_sqs::Client { todo!() }\n"),
+        ("src/x/clients.rs", "pub fn make() -> aws_sdk_dynamodb::Client { todo!() }\n"),
+        (
+            "src/c.rs",
+            "async fn f() {\n    crate::b::make().send_message().send().await;\n    clients::make().get_item().send().await;\n    crate::a::b::make().purge_queue().send().await;\n}\n",
+        ),
+        (
+            "tests/it.rs",
+            "fn client() -> aws_sdk_s3::Client { todo!() }\nasync fn t() { crate::client().put_object().send().await; }\n",
+        ),
+        (
+            "src/bin/tool.rs",
+            "fn client() -> aws_sdk_s3::Client { todo!() }\nasync fn t() { crate::client().head_bucket().send().await; }\n",
+        ),
+    ])
+    .await;
+    assert_eq!(
+        summary(&calls),
+        vec![
+            ("HeadBucket".to_string(), vec!["s3".to_string()], 2),
+            ("PurgeQueue".to_string(), vec!["sqs".to_string()], 4),
+            ("PutObject".to_string(), vec!["s3".to_string()], 2),
+        ]
+    );
+}
+
+/// A path naming another analyzed crate of the workspace resolves in that crate (its
+/// directory name, `-` read as `_`).
+#[tokio::test]
+async fn test_module_paths_into_sibling_crates_resolve() {
+    let calls = run(&[
+        ("common/src/lib.rs", "pub mod aws;\npub fn s3_client() -> aws_sdk_s3::Client { todo!() }\n"),
+        ("common/src/aws.rs", "pub fn client() -> aws_sdk_s3::Client { todo!() }\n"),
+        ("shared-sqs/src/lib.rs", "pub fn make() -> aws_sdk_sqs::Client { todo!() }\n"),
+        (
+            "app/src/main.rs",
+            "async fn f() {\n    common::s3_client().list_buckets().send().await;\n    common::aws::client().get_object().send().await;\n    shared_sqs::make().purge_queue().send().await;\n}\n",
+        ),
+    ])
+    .await;
+    assert_eq!(
+        summary(&calls),
+        vec![
+            ("GetObject".to_string(), vec!["s3".to_string()], 3),
+            ("ListBuckets".to_string(), vec!["s3".to_string()], 2),
+            ("PurgeQueue".to_string(), vec!["sqs".to_string()], 4),
+        ]
+    );
+}
+
+/// A function re-exported with `pub use` resolves through the module that re-exports it,
+/// and a raw-identifier module name matches its path.
+#[tokio::test]
+async fn test_re_exported_functions_and_raw_module_names_resolve() {
+    let calls = run(&[
+        (
+            "src/lib.rs",
+            "mod clients;\npub mod aws;\npub use clients::make_client;\nmod r#async {\n    pub fn client() -> aws_sdk_s3::Client { todo!() }\n}\n",
+        ),
+        ("src/clients.rs", "pub fn make_client() -> aws_sdk_s3::Client { todo!() }\n"),
+        ("src/aws/mod.rs", "mod s3;\npub use self::s3::make;\n"),
+        ("src/aws/s3.rs", "pub fn make() -> aws_sdk_s3::Client { todo!() }\n"),
+        (
+            "src/svc.rs",
+            "use crate::make_client;\nasync fn f() {\n    make_client().list_buckets().send().await;\n    crate::make_client().head_bucket().send().await;\n    crate::aws::make().get_object().send().await;\n    crate::r#async::client().put_object().send().await;\n}\n",
+        ),
+    ])
+    .await;
+    let s3 = |op: &str, line: usize| (op.to_string(), vec!["s3".to_string()], line);
+    assert_eq!(
+        summary(&calls),
+        vec![
+            s3("GetObject", 5),
+            s3("HeadBucket", 4),
+            s3("ListBuckets", 3),
+            s3("PutObject", 6),
+        ]
+    );
+}
+
+/// Module locations are not rebuilt per function: many modules and functions in one file
+/// stay linear.
+#[tokio::test]
+async fn test_many_modules_and_functions_stay_bounded() {
+    let n = 45_000;
+    let code = format!(
+        "{}{}",
+        "mod m { }\n".repeat(n),
+        "fn f() -> A { todo!() }\n".repeat(n)
+    );
+    finishes_quickly(&code).await;
+}
