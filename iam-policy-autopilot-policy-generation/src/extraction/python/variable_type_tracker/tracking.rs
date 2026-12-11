@@ -138,8 +138,7 @@ impl VariableTypeTracker {
                     continue;
                 };
 
-                let Some(service_name) = Self::extract_first_positional_string_arg(assign_env)
-                else {
+                let Some(service_name) = Self::extract_service_name_arg(assign_env) else {
                     continue;
                 };
 
@@ -171,7 +170,7 @@ impl VariableTypeTracker {
                 continue;
             };
 
-            let Some(service_name) = Self::extract_first_positional_string_arg(env) else {
+            let Some(service_name) = Self::extract_service_name_arg(env) else {
                 continue;
             };
 
@@ -185,12 +184,14 @@ impl VariableTypeTracker {
         }
     }
 
-    /// Extract the first positional string argument from a matched `$$$ARGS` list.
-    /// Skips keyword arguments and commas; returns the unquoted string content.
-    fn extract_first_positional_string_arg(
+    /// Extract the service name from a matched `$$$ARGS` list of `client(...)` or
+    /// `resource(...)`: the first positional argument, or else a `service_name=` keyword
+    /// argument whose value is a string literal. Returns the unquoted string content.
+    fn extract_service_name_arg(
         env: &ast_grep_core::meta_var::MetaVarEnv<ast_grep_core::tree_sitter::StrDoc<Python>>,
     ) -> Option<String> {
         let arg_nodes = env.get_multiple_matches("ARGS");
+        let mut keyword_value = None;
         for arg_node in &arg_nodes {
             let text = arg_node.text().to_string();
             let trimmed = text.trim();
@@ -198,11 +199,20 @@ impl VariableTypeTracker {
                 continue;
             }
             if arg_node.kind() == node_kinds::KEYWORD_ARGUMENT {
+                let is_service_name = arg_node
+                    .field("name")
+                    .is_some_and(|name| name.text() == "service_name");
+                if is_service_name && keyword_value.is_none() {
+                    keyword_value = arg_node
+                        .field("value")
+                        .filter(|value| value.kind() == node_kinds::STRING)
+                        .map(|value| Self::extract_string_literal(&value.text()));
+                }
                 continue;
             }
             return Some(Self::extract_string_literal(trimmed));
         }
-        None
+        keyword_value
     }
 
     /// Track `boto3.Session(...)` assignments to identify session variables
@@ -330,8 +340,7 @@ impl VariableTypeTracker {
                     continue;
                 };
 
-                let Some(service_name) = Self::extract_first_positional_string_arg(assign_env)
-                else {
+                let Some(service_name) = Self::extract_service_name_arg(assign_env) else {
                     continue;
                 };
 
@@ -379,7 +388,7 @@ impl VariableTypeTracker {
                 continue;
             };
 
-            let Some(service_name) = Self::extract_first_positional_string_arg(env) else {
+            let Some(service_name) = Self::extract_service_name_arg(env) else {
                 continue;
             };
 
