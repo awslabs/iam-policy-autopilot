@@ -4,6 +4,8 @@
 
 - Resources for an action that belongs to a different service than the operation authorizing it are now taken from the action's own service reference. Previously they were looked up in the operation's service reference by bare action name, so `iam:PassRole` fell back to `Resource: "*"` and `s3-object-lambda:GetObject` or `s3express:PutLifecycleConfiguration` were scoped to S3 general purpose bucket ARNs that never match those actions.
 - Python calls made directly on a client constructor, such as `boto3.client("sqs").list_queues()`, now resolve to the service named in the constructor. Previously the method name was matched against every service that has an operation of that name, so the policy could include actions for unrelated services. The same applies to `boto3.resource(...)`, to `client`/`resource` on a `boto3.Session()` variable, and to an inline `boto3.Session(...)`.
+- Python paginators now resolve to the service of the client that creates them, whether the client is a tracked variable (`c.get_paginator("list_queues")`) or constructed inline (`boto3.client("sqs").get_paginator(...)`). Previously the paginated operation was matched against every service with an operation of that name.
+- Python clients and resources created with the service passed as a keyword, such as `boto3.client(service_name="sqs")`, now resolve to that service. Previously only a positional service name was recognized.
 
 ## [0.4.0] - 2026-10-29
 

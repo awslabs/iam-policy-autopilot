@@ -292,6 +292,11 @@ mod tests {
     #[case::single_quotes("boto3.client('sqs').list_queues()", "sqs")]
     #[case::extra_arguments(r#"boto3.client("sqs", region_name="us-east-1").list_queues()"#, "sqs")]
     #[case::resource(r#"boto3.resource("sqs").list_queues()"#, "sqs")]
+    #[case::service_name_keyword(r#"boto3.client(service_name="sqs").list_queues()"#, "sqs")]
+    #[case::service_name_keyword_after_others(
+        r#"boto3.client(region_name="us-east-1", service_name="sqs").list_queues()"#,
+        "sqs"
+    )]
     #[case::session_variable(
         "session = boto3.Session()\nsession.client('sqs').list_queues()",
         "sqs"
@@ -325,6 +330,8 @@ mod tests {
     #[case::formatted_service_name(r#"boto3.client(f"{name}").list_queues()"#)]
     #[case::unknown_receiver(r#"factory.client("sqs").list_queues()"#)]
     #[case::other_boto3_function(r#"boto3.setup("sqs").list_queues()"#)]
+    #[case::variable_service_name_keyword("boto3.client(service_name=name).list_queues()")]
+    #[case::other_keyword_only(r#"boto3.client(region_name="sqs").list_queues()"#)]
     #[case::shadowed_session(
         "session = boto3.Session()\ndef handler():\n    session = make_session()\n    session.client('sqs').list_queues()"
     )]

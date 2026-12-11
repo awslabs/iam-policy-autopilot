@@ -125,8 +125,8 @@ impl VariableTypeTracker {
     ///
     /// Recognizes the constructors that assignment tracking recognizes, `boto3.client(...)` and
     /// `boto3.resource(...)`, the same two methods on a tracked `boto3.Session()` variable, and
-    /// on an inline `boto3.Session(...)`. The service must be the first argument and a plain
-    /// string literal.
+    /// on an inline `boto3.Session(...)`. The service must be a plain string literal, passed
+    /// as the first argument or as `service_name=`.
     pub(crate) fn get_service_for_inline_factory(
         &self,
         node: &Node<StrDoc<Python>>,
@@ -148,10 +148,24 @@ impl VariableTypeTracker {
         }
 
         let arguments = node.field("arguments")?;
-        let first_argument = arguments
+        let mut keyword_value = None;
+        for argument in arguments
             .children()
-            .find(|child| child.is_named() && child.kind() != node_kinds::COMMENT)?;
-        Self::plain_string_literal(&first_argument)
+            .filter(|child| child.is_named() && child.kind() != node_kinds::COMMENT)
+        {
+            if argument.kind() != node_kinds::KEYWORD_ARGUMENT {
+                return Self::plain_string_literal(&argument);
+            }
+            let is_service_name = argument
+                .field("name")
+                .is_some_and(|name| name.text() == "service_name");
+            if is_service_name && keyword_value.is_none() {
+                keyword_value = argument
+                    .field("value")
+                    .and_then(|value| Self::plain_string_literal(&value));
+            }
+        }
+        keyword_value
     }
 
     /// Whether `node` is the `boto3` module, a tracked `boto3.Session()` variable that is
