@@ -1330,6 +1330,18 @@ async fn test_oversized_use_declarations_add_no_bindings() {
     assert_eq!(use_bindings(big).await, 0);
 }
 
+/// A declaration under the size cap whose bindings would copy far more path than it is
+/// long (a long path over a long list) adds no bindings either.
+#[tokio::test]
+async fn test_use_declarations_copying_a_long_path_add_no_bindings() {
+    let items: Vec<String> = (0..1000).map(|i| format!("x{i}")).collect();
+    let long = format!("use {}{{{}}};\n", "a::".repeat(1000), items.join(", "));
+    assert!(long.len() < 16 * 1024);
+    let real = format!("use aws_sdk_s3::types::{{{}}};\n", items.join(", "));
+    assert_eq!(use_bindings(real).await, 1000);
+    assert_eq!(use_bindings(long).await, 0);
+}
+
 /// `module::f()` resolves only through a function of that module (its file or an inline
 /// `mod` of that name); a path into a module that is not analyzed is unknown instead of
 /// borrowing a same-named function from elsewhere.

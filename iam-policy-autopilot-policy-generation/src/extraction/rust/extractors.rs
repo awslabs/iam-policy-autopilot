@@ -129,6 +129,12 @@ const MAX_NODE_DEPTH: usize = 1024;
 /// declarations are a few hundred bytes.
 const MAX_USE_BYTES: usize = 16 * 1024;
 
+/// Path bytes a `use` declaration's bindings may copy (counting 8 per segment), as a
+/// multiple of its own size plus a floor; past it the declaration adds no bindings. Real
+/// lists copy a few times their own size.
+const USE_COPY_FACTOR: usize = 16;
+const USE_COPY_FLOOR: usize = 4096;
+
 /// Nesting of `use` lists followed (`use a::{b::{C}};` has two); a list nested deeper
 /// adds no bindings. Bounds recursion on crafted input; real code nests two or three.
 const MAX_USE_LIST_DEPTH: usize = 16;
@@ -1040,8 +1046,13 @@ impl SdkExtractor<Rust> for RustUseExtractor {
                 offset: node.range().start,
                 scope,
                 module,
+                copy_budget: Cell::new(node.range().len() * USE_COPY_FACTOR + USE_COPY_FLOOR),
             };
+            let before = result.uses.len();
             flatten_use_tree(&arg, &[], 0, &ctx, &mut result.uses);
+            if ctx.spent() {
+                result.uses.truncate(before);
+            }
         }
     }
 }
@@ -1078,9 +1089,23 @@ struct UseCtx<'f> {
     offset: usize,
     scope: (usize, usize),
     module: Option<(usize, usize)>,
+    /// Path bytes the bindings may still copy (see [`USE_COPY_FACTOR`]).
+    copy_budget: Cell<usize>,
 }
 
 impl UseCtx<'_> {
+    /// Charges a copy of `prefix`; `false` once the budget is spent.
+    fn charge(&self, prefix: &[String]) -> bool {
+        let cost = prefix.iter().map(|s| s.len() + 8).sum::<usize>();
+        let left = self.copy_budget.get();
+        self.copy_budget.set(left.saturating_sub(cost));
+        cost <= left
+    }
+
+    fn spent(&self) -> bool {
+        self.copy_budget.get() == 0
+    }
+
     fn binding(&self, local: String, path: Vec<String>, glob: bool) -> UseBinding {
         UseBinding {
             file: self.file.to_path_buf(),
@@ -1103,6 +1128,9 @@ fn flatten_use_tree(
     ctx: &UseCtx<'_>,
     out: &mut Vec<UseBinding>,
 ) {
+    if !ctx.charge(prefix) {
+        return;
+    }
     let join = |rest: &str| {
         let mut p = prefix.to_vec();
         p.extend(split_path(rest));
