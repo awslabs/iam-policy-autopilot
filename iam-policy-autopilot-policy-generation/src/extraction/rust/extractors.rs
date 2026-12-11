@@ -1767,9 +1767,11 @@ fn extract_macro_calls(
         prefix_cols: prefix.chars().count(),
     };
     let snippet = Rust.ast_grep(format!("{prefix}{body}{suffix}"));
-    let deep = FileScan::of(&snippet.root()).too_deep;
+    // Test-only items in the body are skipped like the file's own (and are not walked
+    // for depth, so skipping them also keeps deep nesting inside them cheap).
+    let scan = FileScan::of(&snippet.root());
     for n in snippet.root().dfs() {
-        if deep.contains(&n) {
+        if scan.too_deep.contains(&n) || scan.test_code.contains(&n) {
             continue;
         }
         match n.kind().as_ref() {

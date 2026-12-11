@@ -1461,3 +1461,22 @@ async fn test_test_code_after_leading_blank_lines_is_skipped() {
         }
     }
 }
+
+/// Test-only items written inside a macro body are skipped like any other test code.
+#[tokio::test]
+async fn test_test_code_inside_macro_bodies_is_skipped() {
+    let code = "async fn f(c: &aws_sdk_s3::Client) {\n    m! {\n        #[cfg(test)]\n        mod t { async fn h(c: &aws_sdk_s3::Client) { c.get_object().send().await; } }\n        c.list_buckets().send().await;\n    }\n}\n";
+    assert_eq!(ops(&run(&[("m.rs", code)]).await), ["ListBuckets"]);
+}
+
+/// Deep nesting inside a test-only item of a macro body is cheap too.
+#[tokio::test]
+async fn test_deeply_nested_test_code_inside_macro_bodies_stays_bounded() {
+    let depth = 7_000;
+    let code = format!(
+        "fn f(c: &aws_sdk_s3::Client) {{ m! {{ #[test] fn t() {{ {}{} }} }} }}\n",
+        "c.a();{".repeat(depth),
+        "}".repeat(depth)
+    );
+    assert!(finishes_quickly(&code).await.is_empty());
+}
