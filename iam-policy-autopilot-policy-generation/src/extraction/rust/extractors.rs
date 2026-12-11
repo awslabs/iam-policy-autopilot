@@ -318,11 +318,18 @@ impl FileScan {
     /// test-only by an attribute directly before them (comments aside), or the whole file
     /// for a leading `#![cfg(test)]`.
     fn of(root: &RustNode<'_>) -> Self {
-        let source = root.text();
-        let text = |start: usize, end: usize| source.get(start..end).unwrap_or("");
         let mut scan = Self::default();
         let mut cursor = root.get_inner_node().walk();
         let top = cursor.node();
+        // `root.text()` starts where the tree does, after any leading whitespace, while
+        // node offsets count from the start of the file.
+        let source = root.text();
+        let base = top.start_byte();
+        let text = |start: usize, end: usize| {
+            source
+                .get(start.saturating_sub(base)..end.saturating_sub(base))
+                .unwrap_or("")
+        };
         let mut leading = top.walk();
         let file_is_test = top
             .children(&mut leading)

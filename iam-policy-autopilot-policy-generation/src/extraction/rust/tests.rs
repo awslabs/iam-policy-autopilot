@@ -1444,3 +1444,20 @@ async fn test_calls_below_the_nesting_cap_are_found() {
     );
     assert_eq!(ops(&run(&[("m.rs", &code)]).await), ["PutObject"]);
 }
+
+/// Test-only attributes are read at their own offsets when the file starts with blank lines
+/// (the syntax tree then starts after them).
+#[tokio::test]
+async fn test_test_code_after_leading_blank_lines_is_skipped() {
+    let call = "async fn h(c: &aws_sdk_s3::Client) { c.get_object().send().await; }";
+    for pad in ["\n", "\n\n", "  \n\t\n "] {
+        for code in [
+            format!("{pad}#[cfg(test)]\nmod tests {{ {call} }}\n"),
+            format!("{pad}#![cfg(test)]\n{call}\n"),
+            format!("{pad}#[test]\nfn t() {{}}\n#[cfg(test)]\n{call}\n"),
+        ] {
+            let calls = run(&[("main.rs", &code)]).await;
+            assert!(calls.is_empty(), "{code:?} gave {calls:#?}");
+        }
+    }
+}
