@@ -37,6 +37,7 @@ async fn test_waiters_extraction() {
                     Language::JavaScript => runner.test_javascript().await,
                     Language::TypeScript => runner.test_typescript().await,
                     Language::Java => runner.test_java().await,
+                    Language::Rust => runner.test_rust().await,
                     #[allow(unreachable_patterns)]
                     other => panic!(
                         "Language {:?} is listed in Language::all() but has no test \
@@ -544,6 +545,37 @@ class WaiterTest {{
         )
     }
 
+    /// Generate Rust code for the waiter test (AWS SDK for Rust).
+    ///
+    /// The crate module follows smithy-rs `ServiceLoader.kt`: the model's sdkId (botocore
+    /// `metadata.serviceId`) lowercased, spaces removed, then a trailing "service" and a
+    /// trailing "api" removed. The waiter method is `wait_until_<snake_case waiter name>`.
+    fn generate_rust_code(&self) -> String {
+        let service_id = read_service_id(&self.service_info);
+        let lowered = service_id.to_lowercase().replace(' ', "");
+        let lowered = lowered.strip_suffix("service").unwrap_or(&lowered);
+        let module = lowered
+            .strip_suffix("api")
+            .unwrap_or(lowered)
+            .replace('-', "_");
+        let waiter_method = format!(
+            "wait_until_{}",
+            self.waiter.waiter_name.to_case(Case::Snake)
+        );
+        let service_name = &self.service_info.service_name;
+        let waiter_name = &self.waiter.waiter_name;
+        format!(
+            r"use aws_sdk_{module}::client::Waiters;
+use std::time::Duration;
+
+/// Test for service: {service_name}, waiter: {waiter_name}
+async fn run(client: &aws_sdk_{module}::Client) {{
+    let _ = client.{waiter_method}().wait(Duration::from_secs(60)).await;
+}}
+"
+        )
+    }
+
     /// Test the program for a specific language.
     ///
     /// `expected_operation_name` is the name we expect to see in the extracted `SdkMethodCall`.
@@ -676,6 +708,33 @@ class WaiterTest {{
             ServiceDiscovery::operation_to_method_name(&self.waiter.operation, Language::Java);
         self.test_language("Java", "java", code, &expected).await;
     }
+
+    /// Test Rust program.
+    ///
+    /// Rust waiters are extracted as the underlying polling operation in PascalCase
+    /// (e.g. `"DescribeTable"` for `wait_until_table_exists`).
+    async fn test_rust(&self) {
+        let code = self.generate_rust_code();
+        self.test_language("Rust", "rs", code, &self.waiter.operation)
+            .await;
+    }
+}
+
+/// Read `metadata.serviceId` from the service's `service-2.json`.
+fn read_service_id(service_info: &ServiceWaiterInfo) -> String {
+    #[derive(serde::Deserialize)]
+    struct Metadata {
+        #[serde(rename = "serviceId")]
+        service_id: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct WithMetadata {
+        metadata: Metadata,
+    }
+    let path = service_info.botocore_data_path.join("service-2.json");
+    let text = fs::read_to_string(&path).expect("service-2.json readable");
+    let parsed: WithMetadata = serde_json::from_str(&text).expect("service-2.json has metadata");
+    parsed.metadata.service_id
 }
 
 fn discover_service_waiters(botocore_data_path: &str) -> Vec<ServiceWaiterInfo> {

@@ -51,7 +51,7 @@ impl IamAutoPilotMcpServer {
         Use this tool whenever the user mentions: writing policies, creating policies, generating policies, IAM permissions, \
         AWS permissions, access controls, policy creation, policy generation, or needs IAM policies for any purpose. \
         \
-        This tool analyzes application source code files (Python, JavaScript, TypeScript, Go, Java, etc.) or Terraform \
+        This tool analyzes application source code files (Python, JavaScript, TypeScript, Go, Java, Rust, etc.) or Terraform \
         plans in JSON form produced by `terraform show -json` to automatically generate tightly scoped IAM policies \
         for AWS services used in the code or changed by the plan. \
         \
@@ -180,7 +180,7 @@ impl ServerHandler for IamAutoPilotMcpServer {
             - Any discussion about AWS IAM policies \
             \
             **Key capabilities:** \
-            1. Generate IAM policies from source code analysis (Python, JavaScript, TypeScript, Go, Java) \
+            1. Generate IAM policies from source code analysis (Python, JavaScript, TypeScript, Go, Java, Rust) \
             2. Generate IAM policies from Terraform plan JSON \
             3. Create tightly scoped permissions for AWS services used in code or changed by a Terraform plan \
             4. Debug and fix AccessDenied issues with targeted policy generation \
