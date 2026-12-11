@@ -7,12 +7,16 @@
 use std::path::Path;
 
 use crate::extraction::python::common::{ArgumentExtractor, ParameterFilter};
+use crate::extraction::python::node_kinds;
+use crate::extraction::python::variable_type_tracker::VariableTypeTracker;
 use crate::extraction::shared::{
     ChainedPaginatorCallInfo, PaginatorCallInfo, PaginatorCallPattern, PaginatorCreationInfo,
 };
 use crate::extraction::{AstWithSourceFile, Parameter, SdkMethodCall};
 use crate::Location;
 use crate::ServiceModelIndex;
+use ast_grep_core::tree_sitter::StrDoc;
+use ast_grep_core::Node;
 use ast_grep_language::Python;
 
 /// Extractor for boto3 paginate method patterns
@@ -53,14 +57,22 @@ impl<'a> PaginatorExtractor<'a> {
         &self,
         ast: &AstWithSourceFile<Python>,
     ) -> Vec<SdkMethodCall> {
+        // Client and session assignments, used to resolve the service of the client that
+        // creates each paginator.
+        let mut tracker = VariableTypeTracker::new();
+        tracker.track_boto3_assignments(ast);
+
         // Step 1: Find all get_paginator calls
-        let paginators = self.find_get_paginator_calls(ast);
+        let (paginators, paginator_services): (Vec<_>, Vec<_>) = self
+            .find_get_paginator_calls(ast, &tracker)
+            .into_iter()
+            .unzip();
 
         // Step 2: Find all paginate calls
         let paginate_calls = self.find_paginate_calls(ast);
 
         // Step 3: Find all chained paginator calls (client.get_paginator().paginate())
-        let chained_calls = self.find_chained_paginator_calls(ast);
+        let chained_calls = self.find_chained_paginator_calls(ast, &tracker);
 
         // Step 4: Match paginate calls to their paginators and create synthetic method calls
         let mut synthetic_calls = Vec::new();
@@ -74,33 +86,44 @@ impl<'a> PaginatorExtractor<'a> {
                     creation: paginator,
                     paginate: paginate_call,
                 };
-                synthetic_calls.push(pattern.create_synthetic_call(self.service_index));
+                synthetic_calls.push(with_resolved_service(
+                    pattern.create_synthetic_call(self.service_index),
+                    paginator_services[paginator_idx].as_deref(),
+                ));
                 matched_paginator_indices.insert(paginator_idx);
             }
         }
 
         // Step 5: Handle chained paginator calls
-        for chained_call in &chained_calls {
+        for (chained_call, service) in &chained_calls {
             let pattern = PaginatorCallPattern::Chained(chained_call);
-            synthetic_calls.push(pattern.create_synthetic_call(self.service_index));
+            synthetic_calls.push(with_resolved_service(
+                pattern.create_synthetic_call(self.service_index),
+                service.as_deref(),
+            ));
         }
 
         // Step 6: Handle unmatched get_paginator calls by creating synthetic calls with empty parameters
         for (idx, paginator) in paginators.iter().enumerate() {
             if !matched_paginator_indices.contains(&idx) {
                 let pattern = PaginatorCallPattern::CreationOnly(paginator);
-                synthetic_calls.push(pattern.create_synthetic_call(self.service_index));
+                synthetic_calls.push(with_resolved_service(
+                    pattern.create_synthetic_call(self.service_index),
+                    paginator_services[idx].as_deref(),
+                ));
             }
         }
 
         synthetic_calls
     }
 
-    /// Find all get_paginator calls in the AST
+    /// Find all get_paginator calls in the AST, each with the service of its client when the
+    /// client can be resolved
     fn find_get_paginator_calls(
         &self,
         ast: &AstWithSourceFile<Python>,
-    ) -> Vec<PaginatorCreationInfo> {
+        tracker: &VariableTypeTracker,
+    ) -> Vec<(PaginatorCreationInfo, Option<String>)> {
         let root = ast.ast.root();
         let mut paginators = Vec::new();
 
@@ -111,7 +134,11 @@ impl<'a> PaginatorExtractor<'a> {
             if let Some(paginator_info) =
                 self.parse_get_paginator_call(&node_match, &ast.source_file.path)
             {
-                paginators.push(paginator_info);
+                let service = node_match
+                    .get_env()
+                    .get_match("CLIENT")
+                    .and_then(|client| receiver_service(tracker, client));
+                paginators.push((paginator_info, service));
             }
         }
 
@@ -137,11 +164,13 @@ impl<'a> PaginatorExtractor<'a> {
         paginate_calls
     }
 
-    /// Find all chained paginator calls in the AST
+    /// Find all chained paginator calls in the AST, each with the service of its client when
+    /// the client can be resolved
     fn find_chained_paginator_calls(
         &self,
         ast: &AstWithSourceFile<Python>,
-    ) -> Vec<ChainedPaginatorCallInfo> {
+        tracker: &VariableTypeTracker,
+    ) -> Vec<(ChainedPaginatorCallInfo, Option<String>)> {
         let root = ast.ast.root();
         let mut chained_calls = Vec::new();
 
@@ -153,7 +182,11 @@ impl<'a> PaginatorExtractor<'a> {
             if let Some(chained_info) =
                 self.parse_chained_paginator_call(&node_match, &ast.source_file.path)
             {
-                chained_calls.push(chained_info);
+                let service = node_match
+                    .get_env()
+                    .get_match("CLIENT")
+                    .and_then(|client| receiver_service(tracker, client));
+                chained_calls.push((chained_info, service));
             }
         }
 
@@ -296,6 +329,37 @@ impl<'a> PaginatorExtractor<'a> {
     }
 }
 
+/// The service of the client that `client` evaluates to: a tracked client variable, or a
+/// client constructed inline such as `boto3.client("sqs")`.
+fn receiver_service(
+    tracker: &VariableTypeTracker,
+    client: &Node<StrDoc<Python>>,
+) -> Option<String> {
+    let function = enclosing_function_name(client);
+    if client.kind() == node_kinds::IDENTIFIER {
+        return tracker
+            .get_service_for_variable_in_context(&client.text(), function.as_deref())
+            .cloned();
+    }
+    tracker.get_service_for_inline_factory(client, function.as_deref())
+}
+
+/// Name of the innermost function definition that contains `node`, if any.
+fn enclosing_function_name(node: &Node<StrDoc<Python>>) -> Option<String> {
+    node.ancestors()
+        .find(|ancestor| ancestor.kind() == node_kinds::FUNCTION_DEFINITION)
+        .and_then(|function| function.field("name"))
+        .map(|name| name.text().to_string())
+}
+
+/// Narrow a paginator call to the service of its client, when that service is known.
+fn with_resolved_service(mut call: SdkMethodCall, service: Option<&str>) -> SdkMethodCall {
+    if let Some(service) = service {
+        call.possible_services = vec![service.to_string()];
+    }
+    call
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{extraction::ParameterValue, SourceFile};
@@ -303,6 +367,7 @@ mod tests {
     use super::*;
     use ast_grep_core::tree_sitter::LanguageExt;
     use ast_grep_language::Python;
+    use rstest::rstest;
     use std::{collections::HashMap, path::PathBuf};
 
     fn create_test_ast(source_code: &str) -> AstWithSourceFile<Python> {
@@ -617,5 +682,71 @@ page_iterator = paginator.paginate(
         assert!(param_names.contains(&"Bucket".to_string()));
         assert!(param_names.contains(&"Prefix".to_string()));
         assert!(!param_names.contains(&"PaginationConfig".to_string()));
+    }
+
+    /// A service index in which two services have an operation named `list_queues`.
+    fn create_shared_method_service_index() -> ServiceModelIndex {
+        use crate::extraction::sdk_model::ServiceMethodRef;
+
+        let mut index = create_test_service_index();
+        index.method_lookup.insert(
+            "list_queues".to_string(),
+            ["sqs", "mediaconvert"]
+                .iter()
+                .map(|service| ServiceMethodRef {
+                    service_name: (*service).to_string(),
+                    operation_name: "ListQueues".to_string(),
+                })
+                .collect(),
+        );
+        index
+    }
+
+    #[rstest]
+    #[case::bound_client(
+        "c = boto3.client('sqs')\np = c.get_paginator('list_queues')\np.paginate()"
+    )]
+    #[case::bound_client_creation_only(
+        "c = boto3.client('sqs')\np = c.get_paginator('list_queues')"
+    )]
+    #[case::bound_client_chained(
+        "c = boto3.client('sqs')\nc.get_paginator('list_queues').paginate()"
+    )]
+    #[case::inline_client("boto3.client('sqs').get_paginator('list_queues').paginate()")]
+    #[case::inline_client_keyword(
+        "boto3.client(service_name='sqs').get_paginator('list_queues').paginate()"
+    )]
+    #[case::session_client_in_function(
+        "session = boto3.Session()\ndef handler():\n    c = session.client('sqs')\n    c.get_paginator('list_queues').paginate()"
+    )]
+    fn test_paginator_on_known_client_resolves_its_service(#[case] code: &str) {
+        let service_index = create_shared_method_service_index();
+        let extractor = PaginatorExtractor::new(&service_index);
+        let ast = create_test_ast(&format!("import boto3\n{code}\n"));
+
+        let calls = extractor.extract_paginate_method_calls(&ast);
+
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].name, "list_queues");
+        assert_eq!(calls[0].possible_services, vec!["sqs".to_string()]);
+    }
+
+    #[test]
+    fn test_paginator_on_unknown_client_keeps_every_service() {
+        let service_index = create_shared_method_service_index();
+        let extractor = PaginatorExtractor::new(&service_index);
+        let ast = create_test_ast(
+            "import boto3\nfor page in make_client().get_paginator('list_queues').paginate():\n    pass\n",
+        );
+
+        let calls = extractor.extract_paginate_method_calls(&ast);
+
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        let mut services = calls[0].possible_services.clone();
+        services.sort();
+        assert_eq!(
+            services,
+            vec!["mediaconvert".to_string(), "sqs".to_string()]
+        );
     }
 }
