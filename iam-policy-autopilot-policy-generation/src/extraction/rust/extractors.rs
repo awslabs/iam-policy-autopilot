@@ -129,9 +129,10 @@ const MAX_NODE_DEPTH: usize = 1024;
 /// declarations are a few hundred bytes.
 const MAX_USE_BYTES: usize = 16 * 1024;
 
-/// Path bytes a `use` declaration's bindings may copy (counting 8 per segment), as a
-/// multiple of its own size plus a floor; past it the declaration adds no bindings. Real
-/// lists copy a few times their own size.
+/// Bytes a `use` declaration's bindings may spend copying the path before their list
+/// (each segment's text and `String`), as a multiple of the declaration's size plus a
+/// floor; past it the declaration adds no bindings. Real lists copy a few times their own
+/// size.
 const USE_COPY_FACTOR: usize = 16;
 const USE_COPY_FLOOR: usize = 4096;
 
@@ -1047,6 +1048,7 @@ impl SdkExtractor<Rust> for RustUseExtractor {
                 scope,
                 module,
                 copy_budget: Cell::new(node.range().len() * USE_COPY_FACTOR + USE_COPY_FLOOR),
+                over_budget: Cell::new(false),
             };
             let before = result.uses.len();
             flatten_use_tree(&arg, &[], 0, &ctx, &mut result.uses);
@@ -1089,21 +1091,33 @@ struct UseCtx<'f> {
     offset: usize,
     scope: (usize, usize),
     module: Option<(usize, usize)>,
-    /// Path bytes the bindings may still copy (see [`USE_COPY_FACTOR`]).
+    /// Bytes the bindings may still copy (see [`USE_COPY_FACTOR`]).
     copy_budget: Cell<usize>,
+    /// Set once a copy did not fit the budget.
+    over_budget: Cell<bool>,
 }
 
 impl UseCtx<'_> {
     /// Charges a copy of `prefix`; `false` once the budget is spent.
     fn charge(&self, prefix: &[String]) -> bool {
-        let cost = prefix.iter().map(|s| s.len() + 8).sum::<usize>();
-        let left = self.copy_budget.get();
-        self.copy_budget.set(left.saturating_sub(cost));
-        cost <= left
+        let cost = prefix
+            .iter()
+            .map(|s| s.len() + std::mem::size_of::<String>())
+            .sum::<usize>();
+        match self.copy_budget.get().checked_sub(cost) {
+            Some(left) if !self.over_budget.get() => {
+                self.copy_budget.set(left);
+                true
+            }
+            _ => {
+                self.over_budget.set(true);
+                false
+            }
+        }
     }
 
     fn spent(&self) -> bool {
-        self.copy_budget.get() == 0
+        self.over_budget.get()
     }
 
     fn binding(&self, local: String, path: Vec<String>, glob: bool) -> UseBinding {
@@ -1128,7 +1142,8 @@ fn flatten_use_tree(
     ctx: &UseCtx<'_>,
     out: &mut Vec<UseBinding>,
 ) {
-    if !ctx.charge(prefix) {
+    // A list hands `prefix` down without copying it; every other node copies it once.
+    if node.kind().as_ref() != "use_list" && !ctx.charge(prefix) {
         return;
     }
     let join = |rest: &str| {
