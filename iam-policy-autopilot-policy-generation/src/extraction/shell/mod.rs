@@ -25,11 +25,11 @@ use std::sync::LazyLock;
 use ast_grep_language::Bash;
 
 use crate::extraction::framework::{
-    LanguageExtractor, LanguageExtractorSet, SdkExtractor, UtilitiesModel,
+    LanguageExtractor, LanguageExtractorSet, MatchOutput, SdkExtractor, UtilitiesModel,
 };
 use crate::extraction::shell::extractors::{
     AwsCommandExtractor, AwsVariableExtractor, HeredocScriptExtractor, InlineScriptExtractor,
-    OpaqueInterpreterExtractor, UnresolvedCommandExtractor,
+    OpaqueInterpreterExtractor, UnresolvedCommandExtractor, VariableCommandExtractor,
 };
 use crate::extraction::shell::model::CLI_MODEL;
 use crate::extraction::shell::types::ExtractionResult;
@@ -48,6 +48,7 @@ fn build_extractor_set(depth: usize) -> LanguageExtractorSet<Bash, ExtractionRes
                 as Box<dyn SdkExtractor<Bash, ExtractionResult = ExtractionResult>>,
             Box::new(UnresolvedCommandExtractor),
             Box::new(AwsVariableExtractor),
+            Box::new(VariableCommandExtractor),
             Box::new(InlineScriptExtractor { depth }),
             Box::new(HeredocScriptExtractor { depth }),
             Box::new(OpaqueInterpreterExtractor),
@@ -88,6 +89,15 @@ impl LanguageExtractor for ShellLanguageExtractor {
         service_index: &ServiceModelIndex,
         utilities_model: Option<&UtilitiesModel>,
     ) -> Vec<SdkMethodCall> {
+        self.match_all(ir, service_index, utilities_model).calls
+    }
+
+    fn match_all(
+        &self,
+        ir: &ExtractionResult,
+        service_index: &ServiceModelIndex,
+        utilities_model: Option<&UtilitiesModel>,
+    ) -> MatchOutput {
         let custom_commands = utilities_model.unwrap_or(&CLI_MODEL.custom_commands);
         matcher::match_invocations(ir, service_index, &CLI_MODEL, custom_commands)
     }

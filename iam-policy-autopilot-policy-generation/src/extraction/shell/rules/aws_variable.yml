@@ -1,4 +1,4 @@
-# AWS=aws, AWS="aws --profile dev", AWS=/usr/local/bin/aws
+# AWS=aws, AWS="aws --profile dev", CMD="aws s3 ls", CMD=(aws s3 ls)
 kind: variable_assignment
 all:
   - has:
@@ -6,4 +6,5 @@ all:
       pattern: $AWS_VAR
   - has:
       field: value
-      regex: '^["'']?(\S*/)?aws(\s.*)?["'']?$'
+      regex: '(?s)^(\(\s*)?["'']?(\S*/)?aws(\s.*)?["'']?(\s*\))?$'
+      pattern: $AWS_VALUE

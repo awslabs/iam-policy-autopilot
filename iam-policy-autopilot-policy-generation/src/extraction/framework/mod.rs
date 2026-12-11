@@ -30,6 +30,6 @@ pub(crate) mod utilities_model;
 
 // Re-export the primary public surface of the framework.
 pub(crate) use extractor_set::{IrExtend, LanguageExtractorSet};
-pub(crate) use language_extractor::{extract, LanguageExtractor};
+pub(crate) use language_extractor::{extract, LanguageExtractor, MatchOutput};
 pub(crate) use sdk_extractor::SdkExtractor;
 pub(crate) use utilities_model::{UtilitiesModel, UtilityMethod, UtilityOperation};

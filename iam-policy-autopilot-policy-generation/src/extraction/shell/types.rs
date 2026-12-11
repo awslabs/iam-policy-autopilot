@@ -2,7 +2,7 @@
 //! [`ShellLanguageExtractor::match_calls`](super::ShellLanguageExtractor).
 
 use crate::extraction::framework::IrExtend;
-use crate::extraction::Parameter;
+use crate::extraction::{Parameter, UnanalyzedSource};
 use crate::Location;
 
 /// One AWS CLI invocation, e.g. `aws s3api get-object --bucket b --key k out`.
@@ -16,33 +16,24 @@ pub(crate) struct Invocation {
     pub(crate) operation: Option<String>,
     /// The waiter name of a `wait` command, e.g. `instance-running`.
     pub(crate) subcommand: Option<String>,
-    /// Set when the command is run through a variable (`$AWS s3 ls`).
-    pub(crate) variable: Option<String>,
     pub(crate) parameters: Vec<Parameter>,
 }
 
-/// A variable assigned the AWS CLI executable, e.g. `AWS="aws --profile dev"`.
+/// A variable assigned the AWS CLI, e.g. `AWS="aws --profile dev"` or `CMD=(aws s3 ls)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AwsVariable {
     pub(crate) name: String,
+    /// The assigned text as shell source, without the outer quotes or parentheses.
+    pub(crate) value: String,
     pub(crate) location: Location,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UnanalyzedReason {
-    /// The service or operation is not a literal word (`aws "$SERVICE" ...`).
-    DynamicCommand,
-    /// Code in a language this extractor does not read (`python -c ...`).
-    ForeignInterpreter,
-    /// Inline scripts nested deeper than [`super::MAX_INLINE_DEPTH`].
-    NestingTooDeep,
-}
-
-/// Something that may call AWS but that the extractor could not analyze.
+/// A command run through a variable, e.g. `$AWS s3 ls`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Unanalyzed {
-    pub(crate) reason: UnanalyzedReason,
-    pub(crate) expr: String,
+pub(crate) struct VariableCommand {
+    pub(crate) variable: String,
+    /// The source text after the command name, e.g. `s3 ls`.
+    pub(crate) arguments: String,
     pub(crate) location: Location,
 }
 
@@ -50,7 +41,8 @@ pub(crate) struct Unanalyzed {
 pub(crate) struct ExtractionResult {
     pub(crate) invocations: Vec<Invocation>,
     pub(crate) aws_variables: Vec<AwsVariable>,
-    pub(crate) unanalyzed: Vec<Unanalyzed>,
+    pub(crate) variable_commands: Vec<VariableCommand>,
+    pub(crate) unanalyzed: Vec<UnanalyzedSource>,
 }
 
 impl ExtractionResult {
@@ -62,6 +54,7 @@ impl ExtractionResult {
             .iter_mut()
             .map(|i| &mut i.location)
             .chain(self.aws_variables.iter_mut().map(|v| &mut v.location))
+            .chain(self.variable_commands.iter_mut().map(|c| &mut c.location))
             .chain(self.unanalyzed.iter_mut().map(|u| &mut u.location));
         for location in locations {
             for position in [&mut location.start_position, &mut location.end_position] {
@@ -78,6 +71,7 @@ impl IrExtend for ExtractionResult {
     fn extend_from(&mut self, other: Self) {
         self.invocations.extend(other.invocations);
         self.aws_variables.extend(other.aws_variables);
+        self.variable_commands.extend(other.variable_commands);
         self.unanalyzed.extend(other.unanalyzed);
     }
 }

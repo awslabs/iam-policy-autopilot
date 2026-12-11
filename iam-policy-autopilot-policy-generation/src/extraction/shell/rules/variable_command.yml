@@ -1,0 +1,11 @@
+# $CMD ..., ${CMD} ..., "$CMD" ..., "${CMD[@]}" ...
+# A command run through a variable. It counts only if the file assigns the AWS CLI to
+# that variable (see aws_variable.yml); the variable's value is then substituted.
+kind: command
+has:
+  field: name
+  regex: '^"?\$\{?[A-Za-z_][A-Za-z0-9_]*(\[[@*]\])?\}?"?$'
+  has:
+    stopBy: end
+    kind: variable_name
+    pattern: $VAR_CMD

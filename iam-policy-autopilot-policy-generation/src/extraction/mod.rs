@@ -322,7 +322,10 @@ pub mod core {
 
 /// Output data structures for extraction results and metadata
 pub mod output {
+    use schemars::JsonSchema;
+
     use super::{Deserialize, SdkMethodCall, Serialize, SourceFile};
+    use crate::Location;
 
     /// Complete extraction results
     ///
@@ -346,6 +349,60 @@ pub mod output {
         pub sdk: crate::SdkType,
     }
 
+    /// Why a piece of source could not be analyzed.
+    #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema)]
+    #[non_exhaustive]
+    pub enum UnanalyzedReason {
+        /// The service or operation is not a literal, for example `aws "$SERVICE" ...`.
+        DynamicCall,
+        /// Inline code in a language the extractor does not read, for example `python -c ...`.
+        ForeignCode,
+        /// Inline scripts are nested deeper than the extractor follows.
+        NestingTooDeep,
+        /// A known command whose API operations are not modeled.
+        UnmodeledCommand,
+        /// A command that matches no known service, operation or waiter.
+        UnknownCommand,
+    }
+
+    impl UnanalyzedReason {
+        /// Human-readable description.
+        #[must_use]
+        pub fn description(&self) -> &'static str {
+            match self {
+                Self::DynamicCall => "the service or operation is not a literal value",
+                Self::ForeignCode => "inline code in a language that is not analyzed here",
+                Self::NestingTooDeep => "inline scripts are nested too deeply",
+                Self::UnmodeledCommand => "the API operations of this command are not modeled",
+                Self::UnknownCommand => "unknown service, operation or waiter",
+            }
+        }
+    }
+
+    /// Source that may call AWS but that the extractor could not analyze.
+    /// A policy generated from input with unanalyzed source may be incomplete.
+    #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema)]
+    #[serde(rename_all = "PascalCase")]
+    #[non_exhaustive]
+    pub struct UnanalyzedSource {
+        /// Why it was not analyzed
+        pub reason: UnanalyzedReason,
+        /// The source text
+        pub expr: String,
+        /// Where it is
+        pub location: Location,
+    }
+
+    impl UnanalyzedSource {
+        pub(crate) fn new(reason: UnanalyzedReason, expr: String, location: Location) -> Self {
+            Self {
+                reason,
+                expr,
+                location,
+            }
+        }
+    }
+
     /// Metadata about the extraction process
     ///
     /// Provides information about when the extraction was performed,
@@ -362,6 +419,9 @@ pub mod output {
         pub total_methods: usize,
         /// List of warnings or non-fatal issues encountered
         pub warnings: Vec<String>,
+        /// Source that may call AWS but could not be analyzed
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub unanalyzed: Vec<UnanalyzedSource>,
     }
 
     impl ExtractionMetadata {
@@ -376,6 +436,7 @@ pub mod output {
                 source_files,
                 total_methods,
                 warnings,
+                unanalyzed: Vec::new(),
             }
         }
 

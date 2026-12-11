@@ -7,10 +7,10 @@ use ast_grep_core::tree_sitter::StrDoc;
 use ast_grep_core::{Node, NodeMatch};
 use ast_grep_language::Bash;
 
-use super::types::{AwsVariable, ExtractionResult, Invocation, Unanalyzed, UnanalyzedReason};
+use super::types::{AwsVariable, ExtractionResult, Invocation, VariableCommand};
 use super::{extractor_set, MAX_INLINE_DEPTH};
-use crate::extraction::framework::SdkExtractor;
-use crate::extraction::{Parameter, ParameterValue};
+use crate::extraction::framework::{IrExtend, SdkExtractor};
+use crate::extraction::{Parameter, ParameterValue, UnanalyzedReason, UnanalyzedSource};
 use crate::{Language, Location, SourceFile};
 
 type BashMatch<'a> = NodeMatch<'a, StrDoc<Bash>>;
@@ -24,13 +24,13 @@ fn unanalyzed(
     reason: UnanalyzedReason,
     node_match: &BashMatch<'_>,
     source_file: &SourceFile,
-) -> Unanalyzed {
+) -> UnanalyzedSource {
     let node = node_match.get_node();
-    Unanalyzed {
+    UnanalyzedSource::new(
         reason,
-        expr: node.text().to_string(),
-        location: Location::from_node(source_file.path.clone(), node),
-    }
+        node.text().to_string(),
+        Location::from_node(source_file.path.clone(), node),
+    )
 }
 
 // ── aws_command.yml ──────────────────────────────────────────────────────────
@@ -68,7 +68,6 @@ impl SdkExtractor<Bash> for AwsCommandExtractor {
             service: text(service),
             operation: operation.map(text),
             subcommand: capture(node_match, "SUB").map(text),
-            variable: capture(node_match, "VAR").map(text),
         });
     }
 }
@@ -164,7 +163,7 @@ impl SdkExtractor<Bash> for UnresolvedCommandExtractor {
         result: &mut ExtractionResult,
     ) {
         result.unanalyzed.push(unanalyzed(
-            UnanalyzedReason::DynamicCommand,
+            UnanalyzedReason::DynamicCall,
             node_match,
             source_file,
         ));
@@ -192,12 +191,61 @@ impl SdkExtractor<Bash> for AwsVariableExtractor {
         source_file: &SourceFile,
         result: &mut ExtractionResult,
     ) {
-        if let Some(name) = capture(node_match, "AWS_VAR") {
-            result.aws_variables.push(AwsVariable {
-                name: name.text().to_string(),
-                location: Location::from_node(source_file.path.clone(), node_match.get_node()),
-            });
-        }
+        let (Some(name), Some(value)) = (
+            capture(node_match, "AWS_VAR"),
+            capture(node_match, "AWS_VALUE"),
+        ) else {
+            return;
+        };
+        let value = value.text();
+        // An array `(aws s3 ls)` is already shell source once the parentheses are gone.
+        let value = match value.strip_prefix('(').and_then(|v| v.strip_suffix(')')) {
+            Some(elements) => elements.to_string(),
+            None => unquote(&value),
+        };
+        result.aws_variables.push(AwsVariable {
+            name: name.text().to_string(),
+            value,
+            location: Location::from_node(source_file.path.clone(), node_match.get_node()),
+        });
+    }
+}
+
+// ── variable_command.yml ─────────────────────────────────────────────────────
+
+pub(crate) struct VariableCommandExtractor;
+
+impl SdkExtractor<Bash> for VariableCommandExtractor {
+    type ExtractionResult = ExtractionResult;
+
+    fn rule_yaml(&self) -> &'static str {
+        include_str!("rules/variable_command.yml")
+    }
+
+    fn discriminator_label(&self) -> &'static str {
+        "VAR_CMD"
+    }
+
+    fn process(
+        &self,
+        node_match: &BashMatch<'_>,
+        source_file: &SourceFile,
+        result: &mut ExtractionResult,
+    ) {
+        let node = node_match.get_node();
+        let (Some(variable), Some(name)) = (capture(node_match, "VAR_CMD"), node.field("name"))
+        else {
+            return;
+        };
+        let arguments = source_file
+            .content
+            .get(name.range().end..node.range().end)
+            .unwrap_or_default();
+        result.variable_commands.push(VariableCommand {
+            variable: variable.text().to_string(),
+            arguments: arguments.to_string(),
+            location: Location::from_node(source_file.path.clone(), node),
+        });
     }
 }
 
@@ -226,9 +274,7 @@ fn extract_embedded(
     match extractor_set(depth + 1).extract_from_source(&snippet) {
         Ok(mut embedded) => {
             embedded.rebase(origin);
-            result.invocations.extend(embedded.invocations);
-            result.aws_variables.extend(embedded.aws_variables);
-            result.unanalyzed.extend(embedded.unanalyzed);
+            result.extend_from(embedded);
         }
         Err(e) => log::warn!(
             "Could not analyze the inline script at {}: {e}",
@@ -349,7 +395,7 @@ impl SdkExtractor<Bash> for OpaqueInterpreterExtractor {
         result: &mut ExtractionResult,
     ) {
         result.unanalyzed.push(unanalyzed(
-            UnanalyzedReason::ForeignInterpreter,
+            UnanalyzedReason::ForeignCode,
             node_match,
             source_file,
         ));

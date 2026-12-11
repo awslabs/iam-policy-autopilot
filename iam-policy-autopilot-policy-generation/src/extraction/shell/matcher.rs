@@ -1,19 +1,24 @@
 //! Phase 2: turn AWS CLI invocations into API operations.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::path::Path;
 
+use super::extractor_set;
 use super::model::CliModel;
-use super::types::{ExtractionResult, Invocation};
-use crate::extraction::framework::UtilitiesModel;
-use crate::extraction::{SdkMethodCall, SdkMethodCallMetadata, ServiceModelIndex};
+use super::types::{AwsVariable, ExtractionResult, Invocation, VariableCommand};
+use crate::extraction::framework::{MatchOutput, UtilitiesModel};
+use crate::extraction::{
+    SdkMethodCall, SdkMethodCallMetadata, ServiceModelIndex, UnanalyzedReason, UnanalyzedSource,
+};
+use crate::{Language, SourceFile};
 
 /// What an invocation resolves to.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Resolution {
     /// `(botocore service, operation name)` pairs. Empty when the command calls no API.
     Operations(Vec<(String, String)>),
-    /// The command may call AWS, but which operations is unknown. Carries the reason.
-    Unknown(&'static str),
+    /// The command may call AWS, but which operations is unknown.
+    Unknown(UnanalyzedReason),
 }
 
 pub(crate) fn resolve(
@@ -27,7 +32,7 @@ pub(crate) fn resolve(
         return Resolution::Operations(Vec::new());
     }
     let Some(operation) = invocation.operation.as_deref() else {
-        return Resolution::Unknown("no literal operation");
+        return Resolution::Unknown(UnanalyzedReason::DynamicCall);
     };
     if operation == "help" {
         return Resolution::Operations(Vec::new());
@@ -36,7 +41,7 @@ pub(crate) fn resolve(
         .unmodeled_commands
         .contains(&(command.to_string(), operation.to_string()))
     {
-        return Resolution::Unknown("custom command is not modeled");
+        return Resolution::Unknown(UnanalyzedReason::UnmodeledCommand);
     }
     if let Some(custom) = custom_commands
         .services
@@ -58,7 +63,7 @@ pub(crate) fn resolve(
         .map_or(command, String::as_str);
     let (lookup, name) = if operation == "wait" {
         let Some(waiter) = invocation.subcommand.as_deref() else {
-            return Resolution::Unknown("no literal waiter name");
+            return Resolution::Unknown(UnanalyzedReason::DynamicCall);
         };
         (&index.waiter_lookup, waiter)
     } else {
@@ -68,9 +73,47 @@ pub(crate) fn resolve(
     lookup
         .get(name)
         .and_then(|refs| refs.iter().find(|r| r.service_name == service))
-        .map_or(Resolution::Unknown("unknown command"), |r| {
+        .map_or(Resolution::Unknown(UnanalyzedReason::UnknownCommand), |r| {
             Resolution::Operations(vec![(r.service_name.clone(), r.operation_name.clone())])
         })
+}
+
+/// The assignment in effect where `command` runs: the last one before it in the same
+/// file, or the first one in the file when none comes before (a function defined early).
+fn assignment_for<'a>(
+    command: &VariableCommand,
+    assignments: &HashMap<(&Path, &str), Vec<&'a AwsVariable>>,
+) -> Option<&'a AwsVariable> {
+    let candidates = assignments.get(&(
+        command.location.file_path.as_path(),
+        command.variable.as_str(),
+    ))?;
+    candidates
+        .iter()
+        .rev()
+        .find(|v| v.location.start_position <= command.location.start_position)
+        .or(candidates.first())
+        .copied()
+}
+
+/// Substitute the variable's value the way the shell does and analyze the result:
+/// `CMD="aws s3"` and `$CMD ls` become `aws s3 ls`.
+fn expand(command: &VariableCommand, variable: &AwsVariable) -> ExtractionResult {
+    let snippet = SourceFile::with_language(
+        command.location.file_path.clone(),
+        format!("{} {}", variable.value, command.arguments),
+        Language::Shell,
+    );
+    let mut expanded = extractor_set(1)
+        .extract_from_source(&snippet)
+        .unwrap_or_default();
+    for invocation in &mut expanded.invocations {
+        invocation.location = command.location.clone();
+    }
+    for item in &mut expanded.unanalyzed {
+        item.location = command.location.clone();
+    }
+    expanded
 }
 
 pub(crate) fn match_invocations(
@@ -78,31 +121,38 @@ pub(crate) fn match_invocations(
     index: &ServiceModelIndex,
     cli: &CliModel,
     custom_commands: &UtilitiesModel,
-) -> Vec<SdkMethodCall> {
-    let aws_variables: HashSet<_> = ir
-        .aws_variables
-        .iter()
-        .map(|v| (&v.location.file_path, v.name.as_str()))
-        .collect();
-
-    for item in &ir.unanalyzed {
-        log::warn!(
-            "{}: not analyzed ({:?}): {}",
-            item.location.to_gnu_format(),
-            item.reason,
-            first_line(&item.expr)
-        );
+) -> MatchOutput {
+    let mut assignments: HashMap<(&Path, &str), Vec<&AwsVariable>> = HashMap::new();
+    for variable in &ir.aws_variables {
+        assignments
+            .entry((
+                variable.location.file_path.as_path(),
+                variable.name.as_str(),
+            ))
+            .or_default()
+            .push(variable);
     }
 
-    let mut calls = Vec::new();
-    for invocation in &ir.invocations {
-        // `$VAR service operation` counts only if the file assigns the AWS CLI to VAR.
-        if let Some(variable) = &invocation.variable {
-            if !aws_variables.contains(&(&invocation.location.file_path, variable.as_str())) {
-                continue;
-            }
-        }
+    // A command run through a variable counts only if the file assigns the AWS CLI to it.
+    let expanded: Vec<ExtractionResult> = ir
+        .variable_commands
+        .iter()
+        .filter_map(|command| Some(expand(command, assignment_for(command, &assignments)?)))
+        .collect();
 
+    let mut output = MatchOutput {
+        calls: Vec::new(),
+        unanalyzed: ir.unanalyzed.clone(),
+    };
+    for result in &expanded {
+        output.unanalyzed.extend(result.unanalyzed.iter().cloned());
+    }
+
+    let invocations = ir
+        .invocations
+        .iter()
+        .chain(expanded.iter().flat_map(|result| &result.invocations));
+    for invocation in invocations {
         match resolve(invocation, index, cli, custom_commands) {
             Resolution::Operations(operations) => {
                 let metadata = SdkMethodCallMetadata::new(
@@ -110,22 +160,29 @@ pub(crate) fn match_invocations(
                     invocation.location.clone(),
                 )
                 .with_parameters(invocation.parameters.clone());
-                calls.extend(operations.into_iter().map(|(service, name)| SdkMethodCall {
-                    name,
-                    possible_services: vec![service],
-                    metadata: Some(metadata.clone()),
-                }));
+                output
+                    .calls
+                    .extend(operations.into_iter().map(|(service, name)| SdkMethodCall {
+                        name,
+                        possible_services: vec![service],
+                        metadata: Some(metadata.clone()),
+                    }));
             }
-            Resolution::Unknown(reason) => log::warn!(
-                "{}: not analyzed ({reason}): {}",
-                invocation.location.to_gnu_format(),
-                first_line(&invocation.expr)
-            ),
+            Resolution::Unknown(reason) => output.unanalyzed.push(UnanalyzedSource::new(
+                reason,
+                invocation.expr.clone(),
+                invocation.location.clone(),
+            )),
         }
     }
-    calls
-}
 
-fn first_line(expr: &str) -> &str {
-    expr.lines().next().unwrap_or_default()
+    for item in &output.unanalyzed {
+        log::warn!(
+            "{}: not analyzed ({}): {}",
+            item.location.to_gnu_format(),
+            item.reason.description(),
+            item.expr.lines().next().unwrap_or_default()
+        );
+    }
+    output
 }

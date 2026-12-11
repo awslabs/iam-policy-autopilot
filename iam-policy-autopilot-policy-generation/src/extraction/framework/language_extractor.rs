@@ -3,7 +3,7 @@
 use ast_grep_language::LanguageExt;
 
 use crate::errors::Result;
-use crate::extraction::{SdkMethodCall, ServiceModelIndex, SourceFile};
+use crate::extraction::{SdkMethodCall, ServiceModelIndex, SourceFile, UnanalyzedSource};
 
 use super::extractor_set::{IrExtend, LanguageExtractorSet};
 use super::utilities_model::UtilitiesModel;
@@ -119,6 +119,27 @@ pub(crate) trait LanguageExtractor: Send + Sync {
         service_index: &ServiceModelIndex,
         utilities_model: Option<&UtilitiesModel>,
     ) -> Vec<SdkMethodCall>;
+
+    /// Phase 2, with diagnostics — the SDK method calls plus the source that could not
+    /// be analyzed. The engine calls this. The default reports nothing unanalyzed;
+    /// override it when the language can tell what it failed to read.
+    fn match_all(
+        &self,
+        ir: &Self::ExtractionResult,
+        service_index: &ServiceModelIndex,
+        utilities_model: Option<&UtilitiesModel>,
+    ) -> MatchOutput {
+        MatchOutput {
+            calls: self.match_calls(ir, service_index, utilities_model),
+            unanalyzed: Vec::new(),
+        }
+    }
+}
+
+/// The result of phase 2.
+pub(crate) struct MatchOutput {
+    pub(crate) calls: Vec<SdkMethodCall>,
+    pub(crate) unanalyzed: Vec<UnanalyzedSource>,
 }
 
 /// Phase 1 — parallel AST extraction.

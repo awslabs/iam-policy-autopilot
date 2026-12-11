@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::enrichment::terraform::ResourceBindingExplanation;
+use crate::extraction::{UnanalyzedReason, UnanalyzedSource};
 use crate::{
     embedded_data::BotocoreData, enrichment::Explanations, policy_generation::PolicyWithMetadata,
 };
@@ -112,6 +113,9 @@ pub enum PolicyWarningType {
     PolicyExceedsMaximumSize,
     /// Wildcard optimization could not reach the requested total size.
     TotalOutputSizeTargetNotMet,
+    /// Part of the input may call AWS but could not be analyzed, so the
+    /// generated policies may be incomplete.
+    UnanalyzedSource,
 }
 
 /// Location of a statement within a generated policy result, expressed as
@@ -171,6 +175,19 @@ pub enum PolicyWarning {
         #[serde(rename = "Message")]
         message: String,
     },
+    /// Part of the input may call AWS but could not be analyzed, so the
+    /// generated policies may be incomplete.
+    UnanalyzedSource {
+        /// Why the source was not analyzed.
+        #[serde(rename = "Reason")]
+        reason: UnanalyzedReason,
+        /// Where the source is.
+        #[serde(rename = "SourceLocation")]
+        source_location: crate::Location,
+        /// Human-readable description, including the source text.
+        #[serde(rename = "Message")]
+        message: String,
+    },
 }
 
 impl PolicyWarning {
@@ -184,6 +201,21 @@ impl PolicyWarning {
             Self::TotalOutputSizeTargetNotMet { .. } => {
                 PolicyWarningType::TotalOutputSizeTargetNotMet
             }
+            Self::UnanalyzedSource { .. } => PolicyWarningType::UnanalyzedSource,
+        }
+    }
+
+    /// Build the warning for source that could not be analyzed.
+    #[must_use]
+    pub fn unanalyzed_source(source: &UnanalyzedSource) -> Self {
+        Self::UnanalyzedSource {
+            reason: source.reason,
+            source_location: source.location.clone(),
+            message: format!(
+                "Not analyzed ({}): {}",
+                source.reason.description(),
+                source.expr.lines().next().unwrap_or_default()
+            ),
         }
     }
 
@@ -194,9 +226,9 @@ impl PolicyWarning {
             Self::WildcardResource { location, .. } | Self::WildcardAction { location, .. } => {
                 Some(location)
             }
-            Self::PolicyExceedsMaximumSize { .. } | Self::TotalOutputSizeTargetNotMet { .. } => {
-                None
-            }
+            Self::PolicyExceedsMaximumSize { .. }
+            | Self::TotalOutputSizeTargetNotMet { .. }
+            | Self::UnanalyzedSource { .. } => None,
         }
     }
 

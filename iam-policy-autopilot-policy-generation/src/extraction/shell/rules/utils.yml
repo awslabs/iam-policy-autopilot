@@ -12,18 +12,6 @@ aws-name:
   kind: command_name
   regex: '^(.*/)?aws$'
 
-# `$AWS` or `${AWS}` as the command name. Whether the variable holds the AWS CLI is
-# decided when matching.
-variable-name:
-  kind: command_name
-  has:
-    any:
-      - kind: simple_expansion
-      - kind: expansion
-    has:
-      kind: variable_name
-      pattern: $VAR
-
 # The first `aws` among the arguments of a wrapper command: `sudo aws ...`.
 wrapped-aws-word:
   kind: word

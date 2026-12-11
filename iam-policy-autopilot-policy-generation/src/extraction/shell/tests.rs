@@ -1,14 +1,15 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rstest::rstest;
 
 use super::model::CLI_MODEL;
-use super::types::{ExtractionResult, UnanalyzedReason};
+use super::types::ExtractionResult;
 use super::{extractor_set, ShellLanguageExtractor};
 use crate::extraction::framework::LanguageExtractor;
-use crate::extraction::sdk_model::ServiceDiscovery;
-use crate::extraction::{Parameter, ParameterValue};
+use crate::extraction::sdk_model::{ServiceDiscovery, ServiceModelIndex};
+use crate::extraction::{Parameter, ParameterValue, UnanalyzedReason};
 use crate::{Language, SourceFile};
 
 fn extract(script: &str) -> ExtractionResult {
@@ -89,8 +90,6 @@ async fn operations(script: &str) -> Vec<String> {
 #[case::xargs("xargs -I{} aws s3 rm {}", &["s3 rm"])]
 #[case::env("env AWS_PAGER= aws iam list-roles", &["iam list-roles"])]
 #[case::eval_words("eval aws sns list-topics", &["sns list-topics"])]
-#[case::variable("$AWS dynamodb scan --table-name t", &["dynamodb scan"])]
-#[case::braced_variable("${AWS} dynamodb scan", &["dynamodb scan"])]
 fn finds_command_words(#[case] script: &str, #[case] expected: &[&str]) {
     assert_eq!(commands(script), expected);
 }
@@ -115,7 +114,7 @@ fn dynamic_service_is_reported_not_guessed() {
     let ir = extract("aws \"$SERVICE\" list-things");
     assert!(ir.invocations.is_empty(), "{:?}", ir.invocations);
     assert_eq!(ir.unanalyzed.len(), 1);
-    assert_eq!(ir.unanalyzed[0].reason, UnanalyzedReason::DynamicCommand);
+    assert_eq!(ir.unanalyzed[0].reason, UnanalyzedReason::DynamicCall);
 }
 
 #[rstest]
@@ -128,12 +127,30 @@ fn words_after_a_dynamic_argument_are_not_used(#[case] script: &str, #[case] exp
 }
 
 #[test]
-fn records_the_variable_a_command_runs_through() {
-    let ir = extract("AWS=\"aws --profile x\"\nexport CLI=/usr/bin/aws\nOTHER=awsx\n$AWS s3 ls");
-    let names: Vec<_> = ir.aws_variables.iter().map(|v| v.name.as_str()).collect();
-    assert_eq!(names, ["AWS", "CLI"]);
-    assert_eq!(ir.invocations[0].variable.as_deref(), Some("AWS"));
-    assert_eq!(extract("aws s3 ls").invocations[0].variable, None);
+fn records_aws_variables_and_commands_run_through_variables() {
+    let ir = extract(
+        "AWS=\"aws --profile x\"\nexport CLI=/usr/bin/aws\nARGS=(aws s3 ls)\nOTHER=awsx\n$AWS s3 ls\n\"${ARGS[@]}\" --recursive\nls",
+    );
+    let variables: Vec<_> = ir
+        .aws_variables
+        .iter()
+        .map(|v| (v.name.as_str(), v.value.as_str()))
+        .collect();
+    assert_eq!(
+        variables,
+        [
+            ("AWS", "aws --profile x"),
+            ("CLI", "/usr/bin/aws"),
+            ("ARGS", "aws s3 ls")
+        ]
+    );
+    let commands: Vec<_> = ir
+        .variable_commands
+        .iter()
+        .map(|c| (c.variable.as_str(), c.arguments.as_str()))
+        .collect();
+    assert_eq!(commands, [("AWS", " s3 ls"), ("ARGS", " --recursive")]);
+    assert!(ir.invocations.is_empty());
 }
 
 #[test]
@@ -212,10 +229,7 @@ fn inline_nesting_is_bounded() {
 fn foreign_interpreters_are_reported(#[case] script: &str) {
     let ir = extract(script);
     assert_eq!(ir.unanalyzed.len(), 1);
-    assert_eq!(
-        ir.unanalyzed[0].reason,
-        UnanalyzedReason::ForeignInterpreter
-    );
+    assert_eq!(ir.unanalyzed[0].reason, UnanalyzedReason::ForeignCode);
     assert!(extract("python3 script.py").unanalyzed.is_empty());
 }
 
@@ -235,6 +249,15 @@ fn foreign_interpreters_are_reported(#[case] script: &str) {
 #[case::custom_many("aws s3 rb s3://b --force", &["s3:DeleteBucket", "s3:DeleteObject", "s3:ListObjectsV2"])]
 #[case::custom_rename("aws rds add-option-to-option-group --option-group-name g", &["rds:ModifyOptionGroup"])]
 #[case::variable_assigned("AWS='aws --profile p'\n$AWS dynamodb scan --table-name t", &["dynamodb:Scan"])]
+#[case::variable_braced("AWS=aws\n${AWS} dynamodb scan", &["dynamodb:Scan"])]
+#[case::variable_holds_whole_command("CMD=\"aws sqs list-queues\"\n$CMD", &["sqs:ListQueues"])]
+#[case::variable_holds_service("S3=\"aws s3api\"\n$S3 list-buckets --output text", &["s3:ListBuckets"])]
+#[case::array("ARGS=(aws sns list-topics)\n\"${ARGS[@]}\" --output text", &["sns:ListTopics"])]
+#[case::variable_assigned_later("f() { $AWS sqs list-queues; }\nAWS=aws\nf", &["sqs:ListQueues"])]
+#[case::variable_reassigned(
+    "C=\"aws sqs list-queues\"\n$C\nC=\"aws sns list-topics\"\n$C",
+    &["sns:ListTopics", "sqs:ListQueues"]
+)]
 #[case::inline("bash -c 'aws kms list-keys'", &["kms:ListKeys"])]
 #[case::several(
     "set -euo pipefail\nfor q in $(aws sqs list-queues --output text); do\n  aws sqs purge-queue --queue-url \"$q\"\ndone",
@@ -261,6 +284,44 @@ async fn resolves_operations(#[case] script: &str, #[case] expected: &[&str]) {
 #[tokio::test]
 async fn resolves_nothing(#[case] script: &str) {
     assert_eq!(operations(script).await, Vec::<String>::new());
+}
+
+/// Everything that may call AWS and was not turned into operations is reported with a reason.
+#[rstest]
+#[case::dynamic_service("aws \"$SERVICE\" list-things", UnanalyzedReason::DynamicCall)]
+#[case::dynamic_operation("aws s3api \"$OP\" --bucket b", UnanalyzedReason::DynamicCall)]
+#[case::dynamic_waiter("aws ec2 wait \"$W\"", UnanalyzedReason::DynamicCall)]
+#[case::dynamic_after_variable("AWS=aws\n$AWS \"$SERVICE\" list", UnanalyzedReason::DynamicCall)]
+#[case::foreign_code("python3 -c 'import boto3'", UnanalyzedReason::ForeignCode)]
+#[case::unmodeled("aws emr create-cluster --name c", UnanalyzedReason::UnmodeledCommand)]
+#[case::unknown_service("aws nosuchservice list-things", UnanalyzedReason::UnknownCommand)]
+#[case::unknown_operation("aws s3api no-such-operation", UnanalyzedReason::UnknownCommand)]
+#[case::unknown_waiter("aws ec2 wait no-such-waiter", UnanalyzedReason::UnknownCommand)]
+#[tokio::test]
+async fn reports_what_it_cannot_analyze(#[case] script: &str, #[case] expected: UnanalyzedReason) {
+    let index = ServiceDiscovery::load_service_index(Language::Shell)
+        .await
+        .expect("service index should load");
+    let extractor = ShellLanguageExtractor;
+    let output = extractor.match_all(&extract(script), &index, extractor.utilities_model());
+    let reasons: Vec<_> = output.unanalyzed.iter().map(|u| u.reason).collect();
+    assert_eq!(reasons, [expected]);
+    assert!(output.calls.is_empty(), "{:?}", output.calls);
+}
+
+#[rstest]
+#[case::analyzed("aws s3api list-buckets")]
+#[case::local("aws configure list")]
+#[case::not_aws("$OTHER s3 ls\nls -la\npython3 script.py")]
+#[case::variable_without_command_words("AWS=aws\n$AWS --version")]
+#[tokio::test]
+async fn reports_nothing_when_everything_is_understood(#[case] script: &str) {
+    let index = ServiceDiscovery::load_service_index(Language::Shell)
+        .await
+        .expect("service index should load");
+    let extractor = ShellLanguageExtractor;
+    let output = extractor.match_all(&extract(script), &index, extractor.utilities_model());
+    assert!(output.unanalyzed.is_empty(), "{:?}", output.unanalyzed);
 }
 
 #[tokio::test]
@@ -296,7 +357,7 @@ async fn custom_command_table_refers_to_real_services_and_operations() {
 async fn engine_extracts_shell_files() {
     let source = SourceFile::with_language(
         PathBuf::from("deploy.sh"),
-        "aws s3api put-object --bucket b --key k --body f\n".to_string(),
+        "aws s3api put-object --bucket b --key k --body f\naws \"$S\" list\n".to_string(),
         Language::Shell,
     );
     let extracted = crate::extraction::engine::Engine::new()
@@ -306,6 +367,8 @@ async fn engine_extracts_shell_files() {
     assert_eq!(extracted.methods.len(), 1);
     assert_eq!(extracted.methods[0].name, "PutObject");
     assert_eq!(extracted.methods[0].possible_services, ["s3"]);
+    assert_eq!(extracted.metadata.unanalyzed.len(), 1);
+    assert_eq!(extracted.metadata.unanalyzed[0].location.start_line(), 2);
     assert_eq!(
         SourceFile::detect_language(std::path::Path::new("x.sh")),
         Some(Language::Shell)
@@ -328,6 +391,7 @@ async fn engine_extracts_shell_files() {
 #[case::words_before_wrapped_aws("sudo ", "a ", "aws s3 ls")]
 #[case::words_of_another_program("docker ", "run ", "")]
 #[case::words_after_variable("$X ", "foo ", "")]
+#[case::words_after_aws_variable("X=aws\n$X ", "foo ", "")]
 fn hostile_commands_finish_quickly(
     #[case] prefix: &str,
     #[case] repeated: &str,
@@ -338,4 +402,35 @@ fn hostile_commands_finish_quickly(
     extract(&script);
     let elapsed = start.elapsed();
     assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
+}
+
+#[test]
+fn many_variable_commands_finish_quickly() {
+    let script = format!("X=\"aws s3api list-buckets\"\n{}", "$X\n".repeat(5_000));
+    let index = ServiceModelIndex {
+        services: HashMap::new(),
+        method_lookup: HashMap::new(),
+        waiter_lookup: HashMap::new(),
+    };
+    let extractor = ShellLanguageExtractor;
+    let start = Instant::now();
+    let output = extractor.match_all(&extract(&script), &index, extractor.utilities_model());
+    let elapsed = start.elapsed();
+    assert_eq!(output.unanalyzed.len(), 5_000);
+    assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
+}
+
+#[test]
+fn unanalyzed_source_becomes_a_policy_warning() {
+    let ir = extract("true\naws \"$SERVICE\" list-things");
+    let warning = crate::api::model::PolicyWarning::unanalyzed_source(&ir.unanalyzed[0]);
+    assert_eq!(
+        serde_json::to_value(&warning).expect("warning should serialize"),
+        serde_json::json!({
+            "WarningType": "UnanalyzedSource",
+            "Reason": "DynamicCall",
+            "SourceLocation": "test.sh:2.1-2.27",
+            "Message": "Not analyzed (the service or operation is not a literal value): aws \"$SERVICE\" list-things",
+        })
+    );
 }
