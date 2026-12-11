@@ -1499,7 +1499,7 @@ async fn test_deeply_nested_test_code_inside_macro_bodies_stays_bounded() {
 #[tokio::test]
 async fn test_module_paths_are_anchored_at_the_crate_root() {
     let calls = run(&[
-        ("src/lib.rs", "pub mod a;\npub mod c;\npub mod x;\n"),
+        ("src/lib.rs", "pub mod a;\npub mod c;\npub mod types;\npub mod x;\n"),
         ("src/a.rs", "pub mod b;\n"),
         ("src/a/b.rs", "pub fn make() -> aws_sdk_sqs::Client { todo!() }\n"),
         ("src/x/clients.rs", "pub fn make() -> aws_sdk_dynamodb::Client { todo!() }\n"),
@@ -1507,13 +1507,14 @@ async fn test_module_paths_are_anchored_at_the_crate_root() {
             "src/c.rs",
             "async fn f() {\n    crate::b::make().send_message().send().await;\n    clients::make().get_item().send().await;\n    crate::a::b::make().purge_queue().send().await;\n}\n",
         ),
+        ("src/types.rs", "pub type S3 = aws_sdk_s3::Client;\n"),
         (
             "tests/it.rs",
-            "fn client() -> aws_sdk_s3::Client { todo!() }\nasync fn t() { crate::client().put_object().send().await; }\n",
+            "fn client() -> crate::types::S3 { todo!() }\nasync fn t() { crate::client().put_object().send().await; }\n",
         ),
         (
             "src/bin/tool.rs",
-            "fn client() -> aws_sdk_s3::Client { todo!() }\nasync fn t() { crate::client().head_bucket().send().await; }\n",
+            "fn client() -> crate::types::S3 { todo!() }\nasync fn t() { crate::client().head_bucket().send().await; }\n",
         ),
     ])
     .await;
@@ -1592,4 +1593,70 @@ async fn test_many_modules_and_functions_stay_bounded() {
         "fn f() -> A { todo!() }\n".repeat(n)
     );
     finishes_quickly(&code).await;
+}
+
+/// Each file directly under `tests/` or `src/bin/` is a crate of its own: a call in one
+/// never takes a function of another, while modules they declare (`tests/common/mod.rs`,
+/// `tests/helpers.rs`, `src/bin/tool/clients.rs`) resolve. Clients come through an alias in another file,
+/// so only resolution can keep a call (no caller file names a client).
+#[tokio::test]
+async fn test_separate_test_and_bin_crates_do_not_share_functions() {
+    let calls = run(&[
+        ("src/types.rs", "pub type S3 = aws_sdk_s3::Client;\npub type Sqs = aws_sdk_sqs::Client;\n"),
+        ("src/bin/a.rs", "async fn t() { crate::make().purge_queue().send().await; }\n"),
+        ("src/bin/b.rs", "fn make() -> crate::types::Sqs { todo!() }\nasync fn t() { crate::make().send_message().send().await; }\n"),
+        ("tests/a.rs", "mod common;\nasync fn t() {\n    aws::make().get_object().send().await;\n    common::make().head_bucket().send().await;\n}\n"),
+        ("tests/b.rs", "mod helpers;\nmod aws { pub fn make() -> crate::types::S3 { todo!() } }\nasync fn t() { helpers::make().list_buckets().send().await; }\n"),
+        ("tests/common/mod.rs", "pub fn make() -> crate::types::S3 { todo!() }\n"),
+        ("tests/helpers.rs", "pub fn make() -> crate::types::S3 { todo!() }\n"),
+        ("src/bin/tool/main.rs", "mod clients;\nasync fn t() { clients::make().put_object().send().await; }\n"),
+        ("src/bin/tool/clients.rs", "pub fn make() -> crate::types::S3 { todo!() }\n"),
+    ])
+    .await;
+    assert_eq!(
+        summary(&calls),
+        vec![
+            ("HeadBucket".to_string(), vec!["s3".to_string()], 4),
+            ("ListBuckets".to_string(), vec!["s3".to_string()], 3),
+            ("PutObject".to_string(), vec!["s3".to_string()], 2),
+            ("SendMessage".to_string(), vec!["sqs".to_string()], 2),
+        ]
+    );
+}
+
+/// A re-export is followed only from the module's own `use` declarations (not one inside
+/// a function body), and a `use` path that starts with another import is expanded first.
+#[tokio::test]
+async fn test_re_exports_come_from_module_level_uses() {
+    let calls = run(&[
+        ("src/lib.rs", "pub mod m;\npub mod q;\npub mod aws;\n"),
+        ("src/q.rs", "pub fn make() -> aws_sdk_sqs::Client { todo!() }\n"),
+        ("src/m.rs", "fn g() { use crate::q::make; }\n"),
+        ("src/aws.rs", "pub mod s3;\n"),
+        ("src/aws/s3.rs", "pub fn make() -> aws_sdk_s3::Client { todo!() }\n"),
+        (
+            "src/svc.rs",
+            "use crate::aws as cloud;\nuse cloud::s3::make;\nasync fn f() {\n    crate::m::make().purge_queue().send().await;\n    make().get_object().send().await;\n}\n",
+        ),
+    ])
+    .await;
+    assert_eq!(summary(&calls), one("GetObject", "s3", 5));
+}
+
+/// Many duplicate re-exports of one name cost one budget step each, not a step per
+/// duplicate per level.
+#[tokio::test]
+async fn test_duplicate_re_exports_stay_bounded() {
+    let code = format!(
+        "{}async fn f() {{\n{}}}\n",
+        "pub use crate::f;\n".repeat(4096),
+        "    crate::f().get_object().send().await;\n".repeat(50)
+    );
+    let started = std::time::Instant::now();
+    run(&[("src/lib.rs", &code)]).await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(30),
+        "took {elapsed:?}"
+    );
 }

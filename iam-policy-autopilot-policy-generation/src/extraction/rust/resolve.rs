@@ -154,18 +154,25 @@ impl<'a> Resolver<'a> {
             .map(|(f, mods)| (f, FileMods::new(mods)))
             .collect();
         let mut free_fns_by_name: HashMap<&str, Vec<&FnSig>> = HashMap::new();
-        let mut locs_by_file: HashMap<&Path, CrateLoc> = HashMap::new();
         for f in ir.fns.iter().filter(|f| f.owner.is_none()) {
             free_fns_by_name.entry(f.name.as_str()).or_default().push(f);
-            locs_by_file
-                .entry(f.file.as_path())
-                .or_insert_with(|| crate_location(&f.file));
         }
-        for u in &ir.uses {
-            locs_by_file
-                .entry(u.file.as_path())
-                .or_insert_with(|| crate_location(&u.file));
-        }
+        let files: HashSet<&Path> = ir
+            .fns
+            .iter()
+            .map(|f| f.file.as_path())
+            .chain(ir.uses.iter().map(|u| u.file.as_path()))
+            .chain(ir.mods.iter().map(|m| m.file.as_path()))
+            .collect();
+        let main_dirs: HashSet<&Path> = files
+            .iter()
+            .filter(|f| f.file_name().is_some_and(|n| n == "main.rs"))
+            .filter_map(|f| f.parent())
+            .collect();
+        let locs_by_file: HashMap<&Path, CrateLoc> = files
+            .iter()
+            .map(|f| (*f, crate_location(f, &main_dirs)))
+            .collect();
         let mut derefs_by_type: HashMap<&str, Vec<&DerefTarget>> = HashMap::new();
         for d in &ir.derefs {
             derefs_by_type
@@ -498,29 +505,38 @@ impl<'a> Resolver<'a> {
 
     /// The module that byte `pos` of `file` sits in: the file's crate location followed
     /// by the inline `mod`s around `pos`.
-    fn location_at(&self, file: &Path, pos: usize) -> (PathBuf, Option<String>, Vec<String>) {
+    fn location_at(&self, file: &Path, pos: usize) -> (PathBuf, Vec<String>) {
         let loc = self
             .locs_by_file
             .get(file)
             .cloned()
-            .unwrap_or_else(|| crate_location(file));
+            .unwrap_or_else(|| crate_location(file, &HashSet::new()));
         let mut path = loc.path;
         if let Some(mods) = self.mods_by_file.get(file) {
             path.extend(mods.names_around(pos).into_iter().map(str::to_string));
         }
-        (loc.root, loc.krate, path)
+        (loc.root, path)
     }
 
-    /// `true` when free function `f` is in module `target`.
-    fn fn_in(&self, file: &Path, pos: usize, target: &ModTarget) -> bool {
+    /// `true` when byte `pos` of `file` is in module `target`, as named from file `from`.
+    /// Items of a crate root that shares its directory with other crate roots (a file
+    /// directly under `tests/` or `src/bin/`) are only that crate's, so from another file
+    /// they are only reached as a module named after the file (`mod common;`).
+    fn fn_in(&self, file: &Path, pos: usize, target: &ModTarget, from: &Path) -> bool {
         let Some(loc) = self.locs_by_file.get(file) else {
             return false;
         };
         let (root_ok, path) = match target {
             ModTarget::At(root, path) => (loc.root == *root, path),
-            ModTarget::Crate(krate, path) => (loc.krate.as_ref() == Some(krate), path),
+            ModTarget::Crate(krate, path) => {
+                (!loc.is_main && loc.krate.as_ref() == Some(krate), path)
+            }
         };
-        if !root_ok || !path.starts_with(&loc.path) {
+        let base = match &loc.own_file {
+            Some(stem) if file != from => std::slice::from_ref(stem),
+            _ => loc.path.as_slice(),
+        };
+        if !root_ok || !path.starts_with(base) {
             return false;
         }
         let inner = self
@@ -528,7 +544,7 @@ impl<'a> Resolver<'a> {
             .get(file)
             .map(|m| m.names_around(pos))
             .unwrap_or_default();
-        path[loc.path.len()..].iter().map(String::as_str).eq(inner)
+        path[base.len()..].iter().map(String::as_str).eq(inner)
     }
 
     /// `true` when binding `u` of `file` is in scope at byte `pos`.
@@ -633,9 +649,12 @@ impl<'a> Resolver<'a> {
         if type_path.is_empty() {
             // Imported (`use crate::clients::make_client;`): a function of that module.
             if let Some(b) = self.binding_at(site, fn_name) {
-                if let Some((name, module)) = b.path.split_last() {
+                // A path that starts with another import (`use cloud::s3::make;`) is
+                // expanded at the `use` first.
+                let at = Site::at(&b.file, b.offset);
+                let path = self.canonical_path(&b.path, at);
+                if let Some((name, module)) = path.split_last() {
                     if !module.is_empty() {
-                        let at = Site::at(&b.file, b.offset);
                         return self.module_fn_return(name, module, at, depth + 1);
                     }
                 }
@@ -693,7 +712,7 @@ impl<'a> Resolver<'a> {
             .iter()
             .map(|s| s.strip_prefix("r#").unwrap_or(s).to_string())
             .collect();
-        let (root, _, mut here) = self.location_at(site.file, site.pos.unwrap_or(0));
+        let (root, mut here) = self.location_at(site.file, site.pos.unwrap_or(0));
         let targets = match segs.split_first() {
             None => return Resolved::Unknown,
             Some((first, rest)) if first == "crate" => vec![ModTarget::At(root, rest.to_vec())],
@@ -725,29 +744,36 @@ impl<'a> Resolver<'a> {
             .get(name)
             .into_iter()
             .flatten()
-            .filter(|f| targets.iter().any(|t| self.fn_in(&f.file, f.offset, t)))
+            .filter(|f| {
+                targets
+                    .iter()
+                    .any(|t| self.fn_in(&f.file, f.offset, t, site.file))
+            })
             .map(|f| self.resolve_type_text(&f.return_type, Site::at(&f.file, f.offset), depth + 1))
             .collect();
         if !defined.is_empty() {
             return agree(defined);
         }
-        // `pub use other::name;` in the target module.
+        // `pub use other::name;` among the target module's own items (not a `use` inside a
+        // function body). Each one looked at costs a step, so duplicates cannot fan out.
         agree(
             self.uses_by_local
                 .get(name)
                 .into_iter()
                 .flatten()
-                .filter(|u| targets.iter().any(|t| self.fn_in(&u.file, u.offset, t)))
+                .take_while(|_| self.spend())
+                .filter(|u| u.scope == u.module.unwrap_or((0, usize::MAX)))
+                .filter(|u| {
+                    targets
+                        .iter()
+                        .any(|t| self.fn_in(&u.file, u.offset, t, site.file))
+                })
                 .filter_map(|u| {
-                    let (target, module) = u.path.split_last()?;
-                    (!module.is_empty()).then(|| {
-                        self.module_fn_return(
-                            target,
-                            module,
-                            Site::at(&u.file, u.offset),
-                            depth + 1,
-                        )
-                    })
+                    let at = Site::at(&u.file, u.offset);
+                    let path = self.canonical_path(&u.path, at);
+                    let (target, module) = path.split_last()?;
+                    (!module.is_empty())
+                        .then(|| self.module_fn_return(target, module, at, depth + 1))
                 })
                 .collect(),
         )
@@ -759,6 +785,10 @@ impl<'a> Resolver<'a> {
         let Some(first) = segs.first() else {
             return Vec::new();
         };
+        // No `use` can bind these, so there is nothing to look up.
+        if matches!(first.as_str(), "crate" | "self" | "super") {
+            return segs.to_vec();
+        }
         match self.binding_at(site, first) {
             Some(b) => {
                 let mut p = b.path.clone();
@@ -814,15 +844,19 @@ struct CrateLoc {
     krate: Option<String>,
     /// The module path of the file below the root.
     path: Vec<String>,
+    /// For a crate root directly in `src/bin`, `tests`, `examples` or `benches`: its stem.
+    own_file: Option<String>,
+    /// `src/main.rs` of a package: a binary, not part of the crate named `krate`.
+    is_main: bool,
 }
 
 /// The crate location of `file`. The crate root directory is the last `src` above the
 /// file (`src/bin` for binaries), or a later `tests`, `examples` or `benches` that is not
 /// directly in `src` (a module directory there), or else the top of the path. Below it,
-/// `mod.rs`, `lib.rs` and `main.rs` stand for their directory, and a file directly in
-/// `src/bin`, `tests`, `examples` or `benches` (or its `main.rs` one level down) is a crate
-/// root of its own.
-fn crate_location(file: &Path) -> CrateLoc {
+/// `mod.rs`, `lib.rs` and `main.rs` stand for their directory. A file directly in
+/// `src/bin`, `tests`, `examples` or `benches` is a crate root of its own, and so is a
+/// subdirectory there with a `main.rs` (one of `main_dirs`), whose files are its modules.
+fn crate_location(file: &Path, main_dirs: &HashSet<&Path>) -> CrateLoc {
     let comps: Vec<String> = file
         .with_extension("")
         .iter()
@@ -833,12 +867,21 @@ fn crate_location(file: &Path) -> CrateLoc {
     let other = dirs
         .iter()
         .rposition(|c| matches!(c.as_str(), "tests" | "examples" | "benches"));
-    let (root_len, own_roots) = match (src, other) {
+    let (mut root_len, own_roots) = match (src, other) {
         (s, Some(t)) if s.is_none_or(|s| t > s + 1) => (t + 1, true),
         (Some(s), _) if dirs.get(s + 1).is_some_and(|c| c == "bin") => (s + 2, true),
         (Some(s), _) => (s + 1, false),
         (None, _) => (0, false),
     };
+    let mut own_file = None;
+    if own_roots {
+        let sub: PathBuf = file.iter().take(root_len + 1).collect();
+        if comps.len() == root_len + 1 {
+            own_file = comps.last().cloned();
+        } else if main_dirs.contains(sub.as_path()) {
+            root_len += 1;
+        }
+    }
     let root: PathBuf = file.iter().take(root_len).collect();
     let krate = (!own_roots && root_len > 0)
         .then(|| {
@@ -849,7 +892,8 @@ fn crate_location(file: &Path) -> CrateLoc {
         })
         .flatten();
     let rest = &comps[root_len..];
-    let path = if own_roots && (rest.len() == 1 || (rest.len() == 2 && rest[1] == "main")) {
+    let is_main = !own_roots && rest == ["main"];
+    let path = if own_file.is_some() {
         Vec::new()
     } else {
         let mut path = rest.to_vec();
@@ -861,7 +905,13 @@ fn crate_location(file: &Path) -> CrateLoc {
         }
         path
     };
-    CrateLoc { root, krate, path }
+    CrateLoc {
+        root,
+        krate,
+        path,
+        own_file,
+        is_main,
+    }
 }
 
 /// The inline `mod`s of one file in source order, each with the index of the `mod` it sits
