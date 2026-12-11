@@ -246,7 +246,7 @@ machine processing and pipelines."
             long = "language",
             long_help = "Manually specify the programming language \
 instead of auto-detecting from file extensions. Supported languages: python, typescript, javascript, \
-go, rust, java, cpp, c, csharp. When not specified, all source files must have the same detected language."
+go, rust, java, shell, cpp, c, csharp. When not specified, all source files must have the same detected language."
         )]
         language: Option<String>,
 
@@ -286,6 +286,7 @@ Supported source languages and SDKs:
   JavaScript  JavaScript v3
   TypeScript  JavaScript v3
   Python      Boto3, Botocore
+  Shell       AWS CLI v2 commands in .sh and .bash files
 
 To generate from a Terraform plan (the plan must be in JSON form):
   terraform plan -out=plan.tfplan

@@ -1,0 +1,9 @@
+# AWS=aws, AWS="aws --profile dev", AWS=/usr/local/bin/aws
+kind: variable_assignment
+all:
+  - has:
+      field: name
+      pattern: $AWS_VAR
+  - has:
+      field: value
+      regex: '^["'']?(\S*/)?aws(\s.*)?["'']?$'

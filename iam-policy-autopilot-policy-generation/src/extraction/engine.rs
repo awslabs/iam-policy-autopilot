@@ -15,6 +15,7 @@ use crate::extraction::extractor::Extractor;
 use crate::extraction::framework::{extract, LanguageExtractor};
 use crate::extraction::java::JavaLanguageExtractor;
 use crate::extraction::sdk_model::ServiceDiscovery;
+use crate::extraction::shell::ShellLanguageExtractor;
 use crate::extraction::{self, ExtractedMethods, ExtractionMetadata, SourceFile};
 use crate::Language;
 
@@ -75,15 +76,20 @@ impl Engine {
             service_index.method_lookup.len()
         );
 
-        // Java uses the new LanguageExtractor framework.
-        if language == Language::Java {
+        // Java and Shell use the LanguageExtractor framework.
+        if matches!(language, Language::Java | Language::Shell) {
             let mut metadata = ExtractionMetadata::new(source_files.clone(), Vec::new());
-            let method_calls = run(&JavaLanguageExtractor, source_files, &service_index).await?;
+            let method_calls = match language {
+                Language::Shell => {
+                    run(&ShellLanguageExtractor, source_files, &service_index).await?
+                }
+                _ => run(&JavaLanguageExtractor, source_files, &service_index).await?,
+            };
             metadata.update_method_count(method_calls.len());
 
             let total_duration = start_time.elapsed();
             log::debug!(
-                "Java SDK method call extraction completed in {:.2}ms: {} validated SDK methods found",
+                "{language} SDK method call extraction completed in {:.2}ms: {} validated SDK methods found",
                 total_duration.as_secs_f64() * 1000.0,
                 method_calls.len()
             );

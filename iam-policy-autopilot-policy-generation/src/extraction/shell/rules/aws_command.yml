@@ -1,0 +1,21 @@
+# aws [global options] <service> [<operation> [<waiter>]] ...
+# Captures $SERVICE, $OP and $SUB (see `command-words`), and $VAR for `$VAR s3 ls`.
+kind: command
+any:
+  - has:
+      field: name
+      pattern: $AWS
+      all:
+        - any:
+            - matches: aws-name
+            - matches: variable-name
+        - matches: command-words
+  - all:
+      - has:
+          field: name
+          matches: wrapper-word
+      - has:
+          pattern: $AWS
+          all:
+            - matches: wrapped-aws-word
+            - matches: command-words

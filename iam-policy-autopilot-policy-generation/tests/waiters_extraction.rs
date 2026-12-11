@@ -37,6 +37,7 @@ async fn test_waiters_extraction() {
                     Language::JavaScript => runner.test_javascript().await,
                     Language::TypeScript => runner.test_typescript().await,
                     Language::Java => runner.test_java().await,
+                    Language::Shell => runner.test_shell().await,
                     #[allow(unreachable_patterns)]
                     other => panic!(
                         "Language {:?} is listed in Language::all() but has no test \
@@ -675,6 +676,18 @@ class WaiterTest {{
         let expected =
             ServiceDiscovery::operation_to_method_name(&self.waiter.operation, Language::Java);
         self.test_language("Java", "java", code, &expected).await;
+    }
+
+    /// Test AWS CLI command.
+    ///
+    /// `aws <service> wait <waiter-name>` is extracted as the underlying polling operation
+    /// in PascalCase (e.g. `"DescribeTable"` for `aws dynamodb wait table-exists`).
+    async fn test_shell(&self) {
+        let waiter =
+            ServiceDiscovery::operation_to_method_name(&self.waiter.waiter_name, Language::Shell);
+        let code = format!("aws {} wait {waiter}\n", self.service_info.service_name);
+        self.test_language("Shell", "sh", code, &self.waiter.operation)
+            .await;
     }
 }
 

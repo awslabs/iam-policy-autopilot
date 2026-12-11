@@ -1,0 +1,22 @@
+# bash -c "<script>", sudo sh -c '<script>', eval "<script>"
+kind: command
+any:
+  - all:
+      - has:
+          any:
+            - kind: command_name
+            - kind: word
+          matches: shell-word
+      - has:
+          kind: word
+          regex: '^-[a-z]*c$'
+          precedes:
+            matches: script-text
+            pattern: $INLINE
+  - all:
+      - has:
+          field: name
+          regex: '^eval$'
+      - has:
+          matches: script-text
+          pattern: $INLINE

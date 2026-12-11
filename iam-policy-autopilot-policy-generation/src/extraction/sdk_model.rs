@@ -404,6 +404,7 @@ impl ServiceDiscovery {
     /// - **Java**: SDK codegen method name (`CreateDBCluster` → `createDBCluster`)
     /// - **TypeScript/JavaScript**: modeled `PascalCase` command name
     /// - **Go**: `PascalCase` unchanged (`GetObject` → `GetObject`)
+    /// - **Shell (AWS CLI)**: `PascalCase` → `kebab-case` (`GetObject` → `get-object`)
     // Not part of the stable public API. Exposed only so that integration tests in tests/
     // can call this without duplicating the conversion logic (including the PythonNameMap
     // lookup table built from botocore's xform_name at build time).
@@ -425,6 +426,9 @@ impl ServiceDiscovery {
                 operation_name.to_string()
             }
             Language::Java => Self::java_uncapitalize(operation_name),
+            // The AWS CLI derives command names with the same botocore `xform_name`
+            // as boto3, using `-` as the separator.
+            Language::Shell => Self::aws_python_case_conversion(operation_name).replace('_', "-"),
         }
     }
 

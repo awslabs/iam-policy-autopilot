@@ -1,0 +1,10 @@
+# python -c '...', node -e '...': code in another language that this extractor cannot read.
+kind: command
+all:
+  - has:
+      field: name
+      regex: '^(.*/)?(python[0-9.]*|node|ruby|perl|php|pwsh|powershell)$'
+      pattern: $OPAQUE
+  - has:
+      kind: word
+      regex: '^-(c|e|r|Command)$'
