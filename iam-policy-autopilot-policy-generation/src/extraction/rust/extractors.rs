@@ -131,9 +131,9 @@ const MAX_USE_BYTES: usize = 16 * 1024;
 
 /// Bytes a `use` declaration's bindings may spend copying the path before their list
 /// (each segment's text and `String`), as a multiple of the declaration's size plus a
-/// floor; past it the declaration adds no bindings. Real lists copy a few times their own
-/// size.
-const USE_COPY_FACTOR: usize = 16;
+/// floor; past it the declaration adds no bindings. Real lists copy up to about 30 times
+/// their size (one-letter names under a five-segment path).
+const USE_COPY_FACTOR: usize = 48;
 const USE_COPY_FLOOR: usize = 4096;
 
 /// Nesting of `use` lists followed (`use a::{b::{C}};` has two); a list nested deeper

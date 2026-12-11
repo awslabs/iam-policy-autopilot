@@ -104,8 +104,11 @@ pub(crate) struct Resolver<'a> {
     local_types: HashSet<&'a str>,
     local_types_by_file: HashMap<&'a Path, HashSet<&'a str>>,
     mods_by_file: HashMap<&'a Path, FileMods<'a>>,
-    /// The crate location of each file that has free functions or `use` declarations.
+    /// The crate location of each file that has functions, `use` declarations or inline
+    /// modules.
     locs_by_file: HashMap<&'a Path, CrateLoc>,
+    /// Directories holding an analyzed `main.rs` (see [`crate_location`]).
+    main_dirs: HashSet<&'a Path>,
     derefs_by_type: HashMap<&'a str, Vec<&'a DerefTarget>>,
     /// Analyzed files that may declare each file's module (its parent module), for
     /// `use super::*`.
@@ -209,6 +212,7 @@ impl<'a> Resolver<'a> {
             local_types_by_file,
             mods_by_file,
             locs_by_file,
+            main_dirs,
             derefs_by_type,
             parents_by_file,
             budget: Cell::new(RESOLVE_BUDGET),
@@ -510,7 +514,7 @@ impl<'a> Resolver<'a> {
             .locs_by_file
             .get(file)
             .cloned()
-            .unwrap_or_else(|| crate_location(file, &HashSet::new()));
+            .unwrap_or_else(|| crate_location(file, &self.main_dirs));
         let mut path = loc.path;
         if let Some(mods) = self.mods_by_file.get(file) {
             path.extend(mods.names_around(pos).into_iter().map(str::to_string));
@@ -755,28 +759,36 @@ impl<'a> Resolver<'a> {
             return agree(defined);
         }
         // `pub use other::name;` among the target module's own items (not a `use` inside a
-        // function body). Each one looked at costs a step, so duplicates cannot fan out.
-        agree(
-            self.uses_by_local
-                .get(name)
-                .into_iter()
-                .flatten()
-                .take_while(|_| self.spend())
-                .filter(|u| u.scope == u.module.unwrap_or((0, usize::MAX)))
-                .filter(|u| {
-                    targets
-                        .iter()
-                        .any(|t| self.fn_in(&u.file, u.offset, t, site.file))
-                })
-                .filter_map(|u| {
-                    let at = Site::at(&u.file, u.offset);
-                    let path = self.canonical_path(&u.path, at);
-                    let (target, module) = path.split_last()?;
-                    (!module.is_empty())
-                        .then(|| self.module_fn_return(target, module, at, depth + 1))
-                })
-                .collect(),
-        )
+        // function body). Each one looked at costs a step, so duplicates cannot fan out;
+        // running out part way is `Unknown`, not the answer of the ones looked at.
+        let out_of_steps = Cell::new(false);
+        let found: Vec<Resolved> = self
+            .uses_by_local
+            .get(name)
+            .into_iter()
+            .flatten()
+            .take_while(|_| {
+                let ok = self.spend();
+                out_of_steps.set(!ok);
+                ok
+            })
+            .filter(|u| u.scope == u.module.unwrap_or((0, usize::MAX)))
+            .filter(|u| {
+                targets
+                    .iter()
+                    .any(|t| self.fn_in(&u.file, u.offset, t, site.file))
+            })
+            .filter_map(|u| {
+                let at = Site::at(&u.file, u.offset);
+                let path = self.canonical_path(&u.path, at);
+                let (target, module) = path.split_last()?;
+                (!module.is_empty()).then(|| self.module_fn_return(target, module, at, depth + 1))
+            })
+            .collect();
+        if out_of_steps.get() {
+            return Resolved::Unknown;
+        }
+        agree(found)
     }
 
     /// Expand the first segment of `segs` through the `use` binding in scope at `site`
@@ -790,12 +802,13 @@ impl<'a> Resolver<'a> {
             return segs.to_vec();
         }
         match self.binding_at(site, first) {
-            Some(b) => {
+            // A `use` is in scope at itself; `use m::m;` must not expand through itself.
+            Some(b) if b.path.as_slice() != segs => {
                 let mut p = b.path.clone();
                 p.extend(segs[1..].iter().cloned());
                 p
             }
-            None => segs.to_vec(),
+            _ => segs.to_vec(),
         }
     }
 

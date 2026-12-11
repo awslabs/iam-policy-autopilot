@@ -1339,6 +1339,13 @@ async fn test_use_declarations_copying_a_long_path_add_no_bindings() {
     assert!(long.len() < 16 * 1024);
     let real = format!("use aws_sdk_s3::types::{{{}}};\n", items.join(", "));
     assert_eq!(use_bindings(real).await, 1000);
+    let letters: Vec<String> = (b'A'..=b'Z').map(|c| char::from(c).to_string()).collect();
+    let generated = format!(
+        "use crate::gen::model::shapes::v2::{{{}, {}}};\n",
+        letters.join(", "),
+        letters.join(", ").to_lowercase()
+    );
+    assert_eq!(use_bindings(generated).await, 52);
     assert_eq!(use_bindings(long).await, 0);
 }
 
@@ -1658,5 +1665,25 @@ async fn test_duplicate_re_exports_stay_bounded() {
     assert!(
         elapsed < std::time::Duration::from_secs(30),
         "took {elapsed:?}"
+    );
+}
+
+/// A re-export named like its module (`pub use make_client::make_client;`) resolves both
+/// through the re-exporting module and where it is in scope.
+#[tokio::test]
+async fn test_re_exports_named_like_their_module_resolve() {
+    let calls = run(&[
+        (
+            "src/lib.rs",
+            "mod make_client;\npub use make_client::make_client;\nasync fn g() { make_client().head_bucket().send().await; }\n",
+        ),
+        ("src/make_client.rs", "pub fn make_client() -> aws_sdk_s3::Client { todo!() }\n"),
+        ("src/svc.rs", "async fn f() { crate::make_client().get_object().send().await; }\n"),
+    ])
+    .await;
+    let s3 = |op: &str, line: usize| (op.to_string(), vec!["s3".to_string()], line);
+    assert_eq!(
+        summary(&calls),
+        vec![s3("GetObject", 1), s3("HeadBucket", 3)]
     );
 }
