@@ -93,6 +93,10 @@ temp-env = { version = "0.3", features = ["async_closure"] }
 assert_cmd.workspace = true
 iam-policy-autopilot-policy-generation = { path = ".", features = ["integ-test"]}
 
+[[bench]]
+name = "js_ts_extraction"
+harness = false
+
 # Documentation configuration
 [package.metadata.docs.rs]
 all-features = true
