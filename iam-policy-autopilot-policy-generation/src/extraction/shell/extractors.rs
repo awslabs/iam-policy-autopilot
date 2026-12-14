@@ -7,6 +7,7 @@ use ast_grep_core::tree_sitter::StrDoc;
 use ast_grep_core::{Node, NodeMatch};
 use ast_grep_language::Bash;
 
+use super::node_kinds::{NUMBER, RAW_STRING, STRING, STRING_CONTENT, WORD};
 use super::types::{Assignment, ExtractionResult, Invocation, VariableCommand};
 use super::{extractor_set, MAX_INLINE_BYTES, MAX_INLINE_DEPTH};
 use crate::extraction::framework::{IrExtend, SdkExtractor};
@@ -119,7 +120,7 @@ fn parameters_after(operation: &BashNode<'_>) -> Vec<Parameter> {
 
     for argument in operation.next_all() {
         let text = argument.text();
-        let flag = (argument.kind() == "word")
+        let flag = (argument.kind() == WORD)
             .then(|| text.strip_prefix("--"))
             .flatten();
 
@@ -160,12 +161,12 @@ fn parameters_after(operation: &BashNode<'_>) -> Vec<Parameter> {
 fn argument_value(argument: &BashNode<'_>) -> ParameterValue {
     let text = argument.text();
     match argument.kind().as_ref() {
-        "word" | "number" => ParameterValue::Resolved(text.to_string()),
-        "raw_string" => ParameterValue::Resolved(text.trim_matches('\'').to_string()),
-        "string"
+        WORD | NUMBER => ParameterValue::Resolved(text.to_string()),
+        RAW_STRING => ParameterValue::Resolved(text.trim_matches('\'').to_string()),
+        STRING
             if argument
                 .children()
-                .all(|c| !c.is_named() || c.kind() == "string_content") =>
+                .all(|c| !c.is_named() || c.kind() == STRING_CONTENT) =>
         {
             ParameterValue::Resolved(unquote(&text))
         }

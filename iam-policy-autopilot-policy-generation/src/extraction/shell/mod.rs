@@ -15,6 +15,7 @@
 pub(crate) mod extractors;
 pub(crate) mod matcher;
 pub(crate) mod model;
+pub(crate) mod node_kinds;
 pub(crate) mod types;
 
 #[cfg(test)]
