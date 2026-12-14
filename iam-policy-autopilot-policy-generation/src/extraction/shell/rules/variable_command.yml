@@ -1,11 +1,21 @@
-# $CMD ..., ${CMD} ..., "$CMD" ..., "${CMD[@]}" ...
-# A command run through a variable. It counts only if the file assigns the AWS CLI to
-# that variable (see aws_variable.yml); the variable's value is then substituted.
+# $CMD ..., ${CMD} ..., "$CMD" ..., "${CMD[@]}" ..., sudo $CMD ...
+# A command run through a variable. If the file assigns the AWS CLI to that variable
+# (see variable_assignment.yml), the variable's value is substituted.
 kind: command
-has:
-  field: name
-  regex: '^"?\$\{?[A-Za-z_][A-Za-z0-9_]*(\[[@*]\])?\}?"?$'
-  has:
-    stopBy: end
-    kind: variable_name
-    pattern: $VAR_CMD
+any:
+  - has:
+      field: name
+      pattern: $VAR_NODE
+      matches: variable-use
+  - all:
+      - has:
+          field: name
+          matches: wrapper-word
+      - has:
+          pattern: $VAR_NODE
+          all:
+            - any:
+                - kind: simple_expansion
+                - kind: expansion
+                - kind: string
+            - matches: variable-use

@@ -14,6 +14,7 @@ use crate::errors::{ExtractorError, Result};
 use crate::extraction::extractor::Extractor;
 use crate::extraction::framework::{extract, LanguageExtractor, MatchOutput};
 use crate::extraction::java::JavaLanguageExtractor;
+use crate::extraction::rust::RustLanguageExtractor;
 use crate::extraction::sdk_model::ServiceDiscovery;
 use crate::extraction::shell::ShellLanguageExtractor;
 use crate::extraction::{self, ExtractedMethods, ExtractionMetadata, SourceFile};
@@ -76,8 +77,8 @@ impl Engine {
             service_index.method_lookup.len()
         );
 
-        // Java and Shell use the LanguageExtractor framework.
-        if matches!(language, Language::Java | Language::Shell) {
+        // Java, Rust and Shell use the LanguageExtractor framework.
+        if matches!(language, Language::Java | Language::Rust | Language::Shell) {
             let mut metadata = ExtractionMetadata::new(source_files.clone(), Vec::new());
             let MatchOutput {
                 calls: method_calls,
@@ -86,6 +87,7 @@ impl Engine {
                 Language::Shell => {
                     run(&ShellLanguageExtractor, source_files, &service_index).await?
                 }
+                Language::Rust => run(&RustLanguageExtractor, source_files, &service_index).await?,
                 _ => run(&JavaLanguageExtractor, source_files, &service_index).await?,
             };
             metadata.update_method_count(method_calls.len());
@@ -242,6 +244,7 @@ mod tests {
             ("test.js", "javascript"),
             ("test.go", "go"),
             ("test.java", "java"),
+            ("test.rs", "rust"),
             ("test.unsupported", "unsupported"),
             ("no_extension", "unsupported"),
         ];

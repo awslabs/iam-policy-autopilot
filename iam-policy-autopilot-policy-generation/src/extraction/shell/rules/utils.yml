@@ -7,10 +7,20 @@ wrapper-word:
 shell-word:
   regex: '^(.*/)?(bash|sh|zsh|dash|ksh)$'
 
-# `aws` or `/usr/local/bin/aws` as the command name.
+# The AWS CLI as the command name: `aws`, `/usr/local/bin/aws`, `\aws`, `"aws"`,
+# or `$(which aws)`.
 aws-name:
   kind: command_name
-  regex: '^(.*/)?aws$'
+  regex: '^(\\?["'']?(.*/)?aws["'']?|\$\((which|command -v|type -P) aws\))$'
+
+# A variable used as a command: `$AWS`, `${AWS}`, `"$AWS"`, `"${CMD[@]}"`.
+variable-use:
+  all:
+    - regex: '^"?\$\{?[A-Za-z_][A-Za-z0-9_]*(\[[@*]\])?\}?"?$'
+    - has:
+        stopBy: end
+        kind: variable_name
+        pattern: $VAR_CMD
 
 # The first `aws` among the arguments of a wrapper command: `sudo aws ...`.
 wrapped-aws-word:

@@ -78,6 +78,7 @@ pub enum Language {
     JavaScript,
     TypeScript,
     Java,
+    Rust,
     /// Shell scripts and command lines that call the AWS CLI
     Shell,
 }
@@ -110,7 +111,7 @@ impl Language {
     ///
     /// [`TypeId`]: std::any::TypeId
     pub fn matches<L: ast_grep_language::LanguageExt + 'static>(&self, _lang: L) -> bool {
-        use ast_grep_language::{Bash, Go, Java, JavaScript, Python, TypeScript};
+        use ast_grep_language::{Bash, Go, Java, JavaScript, Python, Rust, TypeScript};
         use std::any::TypeId;
         match self {
             Self::Shell => TypeId::of::<L>() == TypeId::of::<Bash>(),
@@ -119,6 +120,7 @@ impl Language {
             Self::JavaScript => TypeId::of::<L>() == TypeId::of::<JavaScript>(),
             Self::TypeScript => TypeId::of::<L>() == TypeId::of::<TypeScript>(),
             Self::Java => TypeId::of::<L>() == TypeId::of::<Java>(),
+            Self::Rust => TypeId::of::<L>() == TypeId::of::<Rust>(),
         }
     }
 
@@ -136,6 +138,7 @@ impl Language {
             Self::JavaScript,
             Self::TypeScript,
             Self::Java,
+            Self::Rust,
             Self::Shell,
         ]
     }
@@ -180,6 +183,7 @@ impl Language {
             "javascript" | "js" => Ok(Self::JavaScript),
             "typescript" | "ts" => Ok(Self::TypeScript),
             "java" => Ok(Self::Java),
+            "rust" | "rs" => Ok(Self::Rust),
             "shell" | "sh" | "bash" => Ok(Self::Shell),
             _ => Err(ExtractorError::UnsupportedLanguage {
                 language: s.to_string(),
@@ -196,6 +200,7 @@ impl Display for Language {
             Self::JavaScript => "javascript",
             Self::TypeScript => "typescript",
             Self::Java => "java",
+            Self::Rust => "rust",
             Self::Shell => "shell",
         };
         write!(f, "{language_str}")
@@ -210,6 +215,7 @@ impl From<Language> for String {
             Language::JavaScript => "javascript",
             Language::TypeScript => "typescript",
             Language::Java => "java",
+            Language::Rust => "rust",
             Language::Shell => "shell",
         }
         .to_string()

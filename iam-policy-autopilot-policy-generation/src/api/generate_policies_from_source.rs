@@ -64,8 +64,17 @@ pub async fn generate_policies_from_source(
         .await
         .context("Failed to extract SDK method calls")?;
 
+    let unanalyzed_warnings: Vec<PolicyWarning> = extracted
+        .metadata
+        .unanalyzed
+        .iter()
+        .map(PolicyWarning::unanalyzed_source)
+        .collect();
+
     if extracted.methods.is_empty() {
-        return Ok(GeneratePoliciesResult::empty());
+        let mut result = GeneratePoliciesResult::empty();
+        result.warnings = unanalyzed_warnings;
+        return Ok(result);
     }
 
     let sdk = config.language.sdk_type();
@@ -115,11 +124,12 @@ pub async fn generate_policies_from_source(
                 .context("Failed to optimize total policy output size")?;
         }
     }
-    let warnings = PolicyWarning::warnings_for_generation(
+    let mut warnings = PolicyWarning::warnings_for_generation(
         &merged,
         config.max_policy_size,
         config.allow_overpermissive_wildcards_to_limit_total_output_size,
     );
+    warnings.extend(unanalyzed_warnings);
 
     // Explanations are omitted in the WASM/from-source path: the browser consumer only
     // needs the final policies, and including per-action explanations would significantly

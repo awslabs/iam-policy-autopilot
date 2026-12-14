@@ -6,6 +6,10 @@ Every `aws <service> <command>` in the CLI's completion index must be one of:
   - `wait` or `help`,
   - listed in aws-cli-custom-commands.json (modeled or marked Unmodeled).
 
+A subcommand that has the name of an API operation but that the CLI implements with
+its own code (for example `aws emr describe-cluster`) must be listed too, because it
+may call more than that one operation.
+
 Usage: check_aws_cli_commands.py <awscli package dir> <aws-cli-custom-commands.json>
 """
 import json
@@ -52,6 +56,19 @@ for command, subs in custom.items():
     for sub in subs:
         if sub not in known:
             problems.append(f"aws {command} {sub}: in the table but not in this CLI")
+
+from awscli.clidriver import ServiceCommand, ServiceOperation, create_clidriver  # noqa: E402
+
+for command, cli_command in sorted(create_clidriver()._get_command_table().items()):
+    if command in local or not isinstance(cli_command, ServiceCommand):
+        continue
+    operations = {xform_name(op, "-") for op in cli_command._get_service_model().operation_names}
+    for sub, implementation in sorted(cli_command._get_command_table().items()):
+        if (sub in operations and not isinstance(implementation, ServiceOperation)
+                and sub not in custom.get(command, {})):
+            problems.append(
+                f"aws {command} {sub}: named like an operation but implemented by the CLI; "
+                "list the operations it calls")
 
 print("\n".join(problems) or "OK")
 sys.exit(1 if problems else 0)

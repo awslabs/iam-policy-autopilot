@@ -47,9 +47,8 @@ impl PythonExtractor {
         let env = node_match.get_env();
 
         // Extract the receiver (object before the dot)
-        let receiver = env
-            .get_match("OBJ")
-            .map(|obj_node| obj_node.text().to_string());
+        let receiver_node = env.get_match("OBJ");
+        let receiver = receiver_node.map(|obj_node| obj_node.text().to_string());
 
         // Extract the method name
         let method_name = env.get_match("METHOD")?.text();
@@ -59,7 +58,15 @@ impl PythonExtractor {
         let arguments = ArgumentExtractor::extract_arguments(&args_nodes);
 
         // Try to resolve the receiver's service type using the tracker
-        let possible_services = if let Some(ref receiver_name) = receiver {
+        let inline_service = receiver_node
+            .and_then(|node| tracker.get_service_for_inline_factory(node, current_function));
+        let possible_services = if let Some(service) = inline_service {
+            // The receiver constructs the client itself, e.g. `boto3.client("sqs").list_queues()`
+            log::debug!(
+                "Resolved inline receiver to service '{service}' for method '{method_name}'"
+            );
+            vec![service]
+        } else if let Some(ref receiver_name) = receiver {
             // Use get_service_for_variable_in_context to respect Python's scoping rules (LEGB)
             // This checks: 1) function-local variables, 2) parameters (first match), 3) module scope
             if let Some(service) =
@@ -264,6 +271,77 @@ mod tests {
         extraction::{Parameter, ParameterValue},
         Language,
     };
+    use rstest::rstest;
+
+    /// Parse `source_code` and return the services resolved for the call to `method`.
+    async fn possible_services_for(source_code: &str, method: &str) -> Vec<String> {
+        let extractor = PythonExtractor::new();
+        let source_file =
+            SourceFile::with_language(PathBuf::new(), source_code.to_string(), Language::Python);
+        let result = extractor.parse(&source_file).await;
+        let call = result
+            .method_calls_ref()
+            .iter()
+            .find(|call| call.name == method)
+            .unwrap_or_else(|| panic!("no call to {method} extracted"));
+        call.possible_services.clone()
+    }
+
+    #[rstest]
+    #[case::client(r#"boto3.client("sqs").list_queues()"#, "sqs")]
+    #[case::single_quotes("boto3.client('sqs').list_queues()", "sqs")]
+    #[case::extra_arguments(r#"boto3.client("sqs", region_name="us-east-1").list_queues()"#, "sqs")]
+    #[case::resource(r#"boto3.resource("sqs").list_queues()"#, "sqs")]
+    #[case::service_name_keyword(r#"boto3.client(service_name="sqs").list_queues()"#, "sqs")]
+    #[case::service_name_keyword_after_others(
+        r#"boto3.client(region_name="us-east-1", service_name="sqs").list_queues()"#,
+        "sqs"
+    )]
+    #[case::session_variable(
+        "session = boto3.Session()\nsession.client('sqs').list_queues()",
+        "sqs"
+    )]
+    #[case::inline_session(
+        r#"boto3.Session(region_name="us-east-1").client("sqs").list_queues()"#,
+        "sqs"
+    )]
+    #[case::session_in_function(
+        "def handler():\n    session = boto3.Session()\n    session.client('sqs').list_queues()",
+        "sqs"
+    )]
+    #[case::module_session_in_function(
+        "session = boto3.Session()\ndef handler():\n    session.client('sqs').list_queues()",
+        "sqs"
+    )]
+    #[tokio::test]
+    async fn test_inline_client_receiver_resolves_service(
+        #[case] code: &str,
+        #[case] expected_service: &str,
+    ) {
+        let source_code = format!("import boto3\n{code}\n");
+        assert_eq!(
+            possible_services_for(&source_code, "list_queues").await,
+            vec![expected_service.to_string()]
+        );
+    }
+
+    #[rstest]
+    #[case::variable_service_name("boto3.client(name).list_queues()")]
+    #[case::formatted_service_name(r#"boto3.client(f"{name}").list_queues()"#)]
+    #[case::unknown_receiver(r#"factory.client("sqs").list_queues()"#)]
+    #[case::other_boto3_function(r#"boto3.setup("sqs").list_queues()"#)]
+    #[case::variable_service_name_keyword("boto3.client(service_name=name).list_queues()")]
+    #[case::other_keyword_only(r#"boto3.client(region_name="sqs").list_queues()"#)]
+    #[case::shadowed_session(
+        "session = boto3.Session()\ndef handler():\n    session = make_session()\n    session.client('sqs').list_queues()"
+    )]
+    #[tokio::test]
+    async fn test_unrecognized_inline_receiver_is_left_to_disambiguation(#[case] code: &str) {
+        let source_code = format!("import boto3\n{code}\n");
+        assert!(possible_services_for(&source_code, "list_queues")
+            .await
+            .is_empty());
+    }
 
     #[tokio::test]
     async fn test_basic_method_call_extraction() {

@@ -214,7 +214,7 @@ impl PolicyWarning {
             message: format!(
                 "Not analyzed ({}): {}",
                 source.reason.description(),
-                source.expr.lines().next().unwrap_or_default()
+                source.expr
             ),
         }
     }

@@ -1,15 +1,29 @@
-# bash <<EOF ... EOF
+# bash <<EOF ... EOF, and cat <<EOF | bash ... EOF
 kind: redirected_statement
-all:
-  - has:
-      kind: command
-      has:
-        any:
-          - kind: command_name
-          - kind: word
-        matches: shell-word
+any:
+  - all:
+      - has:
+          kind: command
+          has:
+            any:
+              - kind: command_name
+              - kind: word
+            matches: shell-word
+      - has:
+          kind: heredoc_redirect
+          has:
+            kind: heredoc_body
+            pattern: $HEREDOC
   - has:
       kind: heredoc_redirect
-      has:
-        kind: heredoc_body
-        pattern: $HEREDOC
+      all:
+        - has:
+            kind: pipeline
+            has:
+              kind: command
+              has:
+                field: name
+                matches: shell-word
+        - has:
+            kind: heredoc_body
+            pattern: $HEREDOC

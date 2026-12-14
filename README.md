@@ -3,7 +3,7 @@
 
 # IAM Policy Autopilot
 
-An open source Model Context Protocol (MCP) server and command-line tool that helps your AI coding assistants quickly create baseline IAM policies that you can refine as your application evolves, so you can build faster. IAM Policy Autopilot analyzes your application code locally to generate identity-based policies for application roles, enabling faster IAM policy creation and reducing access troubleshooting time. IAM Policy Autopilot supports policy generation for applications built in Python, Go, TypeScript, JavaScript, and Java, and can also generate policies from a Terraform plan file in JSON format — see [Supported Languages and SDKs for policy generation](#supported-languages-and-sdks-for-policy-generation).
+An open source Model Context Protocol (MCP) server and command-line tool that helps your AI coding assistants quickly create baseline IAM policies that you can refine as your application evolves, so you can build faster. IAM Policy Autopilot analyzes your application code locally to generate identity-based policies for application roles, enabling faster IAM policy creation and reducing access troubleshooting time. IAM Policy Autopilot supports policy generation for applications built in Python, Go, TypeScript, JavaScript, Java, and Rust, and can also generate policies from a Terraform plan file in JSON format — see [Supported Languages and SDKs for policy generation](#supported-languages-and-sdks-for-policy-generation).
 
 We want to hear from you. Ask questions or share ideas in [Discussions](https://github.com/awslabs/iam-policy-autopilot/discussions), report bugs through [Issues](https://github.com/awslabs/iam-policy-autopilot/issues), or contribute directly with a [Pull Request](https://github.com/awslabs/iam-policy-autopilot/pulls). 
 
@@ -84,6 +84,12 @@ This significantly reduces unnecessary permissions and generates more targeted p
 | JavaScript | [AWS SDK for JavaScript v3](https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/) |
 | TypeScript | [AWS SDK for JavaScript v3](https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/) |
 | Python | [Boto3](https://boto3.amazonaws.com/v1/documentation/api/latest/index.html), [Botocore](https://botocore.amazonaws.com/v1/documentation/api/latest/index.html) |
+| Rust | [AWS SDK for Rust](https://docs.aws.amazon.com/sdk-for-rust/) |
+| Shell (`.sh`, `.bash`) | [AWS CLI v2](https://docs.aws.amazon.com/cli/) |
+
+For Rust, IAM Policy Autopilot recognizes fluent operations on an `aws_sdk_<service>::Client` (`client.get_object().bucket(b).send().await`), paginators, waiters, and `aws_config::sts::AssumeRoleProvider`. A call counts when its receiver resolves to an SDK client, or, if the receiver type cannot be resolved, when the chain ends in `.send()` or `.wait(..)` and the same file names that service's client. Code under `#[cfg(test)]` is skipped.
+
+For shell scripts, IAM Policy Autopilot maps each `aws <service> <operation>` command to the API operation of the same name, and `aws <service> wait <waiter>` to the operation the waiter polls. Commands that are not a single API operation, such as `aws s3 cp` or `aws logs tail`, are mapped through a table of the operations they call. Commands are found behind `sudo`, `env`, `xargs` and similar, inside `bash -c`, `eval` and here-documents, and when run through a variable assigned in the same file (`AWS="aws --profile dev"`). A command that may call AWS but cannot be mapped, for example `aws "$SERVICE" list` or inline `python -c` code, is reported as an `UnanalyzedSource` warning in the output; the generated policy does not cover it.
 
 You can also generate policies from a [Terraform plan](https://developer.hashicorp.com/terraform/cli/commands/plan) file in JSON format, mapping the plan's resource changes to the actions the Terraform AWS provider performs — see [CLI Usage](#cli-usage). Native `.tf` configuration files are not yet supported as a direct input.
 

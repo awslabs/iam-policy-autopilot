@@ -15,6 +15,7 @@ pub(crate) mod go;
 pub(crate) mod java;
 pub(crate) mod javascript;
 pub(crate) mod python;
+pub(crate) mod rust;
 pub(crate) mod sdk_model;
 pub(crate) mod service_hints;
 pub(crate) mod shared;
@@ -357,8 +358,11 @@ pub mod output {
         DynamicCall,
         /// Inline code in a language the extractor does not read, for example `python -c ...`.
         ForeignCode,
-        /// Inline scripts are nested deeper than the extractor follows.
-        NestingTooDeep,
+        /// Inline scripts are nested deeper, or are larger in total, than the extractor follows.
+        InlineScriptLimit,
+        /// A command that may run the AWS CLI through a command or variable the
+        /// extractor does not recognize, for example `retry 3 aws s3 ls`.
+        IndirectCommand,
         /// A known command whose API operations are not modeled.
         UnmodeledCommand,
         /// A command that matches no known service, operation or waiter.
@@ -372,7 +376,10 @@ pub mod output {
             match self {
                 Self::DynamicCall => "the service or operation is not a literal value",
                 Self::ForeignCode => "inline code in a language that is not analyzed here",
-                Self::NestingTooDeep => "inline scripts are nested too deeply",
+                Self::InlineScriptLimit => "inline scripts are nested too deeply or are too large",
+                Self::IndirectCommand => {
+                    "may run the AWS CLI through a command or variable that is not recognized"
+                }
                 Self::UnmodeledCommand => "the API operations of this command are not modeled",
                 Self::UnknownCommand => "unknown service, operation or waiter",
             }
@@ -394,7 +401,16 @@ pub mod output {
     }
 
     impl UnanalyzedSource {
-        pub(crate) fn new(reason: UnanalyzedReason, expr: String, location: Location) -> Self {
+        /// Longest source text kept, in characters.
+        const MAX_EXPR_CHARS: usize = 200;
+
+        /// Keeps the first line of `expr`, shortened to [`Self::MAX_EXPR_CHARS`].
+        pub(crate) fn new(reason: UnanalyzedReason, expr: &str, location: Location) -> Self {
+            let line = expr.lines().next().unwrap_or_default();
+            let mut expr: String = line.chars().take(Self::MAX_EXPR_CHARS).collect();
+            if expr.len() < line.len() {
+                expr.push_str("...");
+            }
             Self {
                 reason,
                 expr,

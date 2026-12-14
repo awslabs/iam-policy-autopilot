@@ -19,12 +19,13 @@ pub(crate) struct Invocation {
     pub(crate) parameters: Vec<Parameter>,
 }
 
-/// A variable assigned the AWS CLI, e.g. `AWS="aws --profile dev"` or `CMD=(aws s3 ls)`.
+/// A variable assignment, e.g. `AWS="aws --profile dev"` or `CMD=(aws s3 ls)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct AwsVariable {
+pub(crate) struct Assignment {
     pub(crate) name: String,
-    /// The assigned text as shell source, without the outer quotes or parentheses.
-    pub(crate) value: String,
+    /// When the AWS CLI is assigned: the value as shell source, without the outer
+    /// quotes or parentheses. `None` for any other value.
+    pub(crate) aws_value: Option<String>,
     pub(crate) location: Location,
 }
 
@@ -40,9 +41,14 @@ pub(crate) struct VariableCommand {
 #[derive(Debug, Default)]
 pub(crate) struct ExtractionResult {
     pub(crate) invocations: Vec<Invocation>,
-    pub(crate) aws_variables: Vec<AwsVariable>,
+    /// Commands that may run the AWS CLI through an unrecognized command.
+    pub(crate) indirect_commands: Vec<Invocation>,
+    pub(crate) assignments: Vec<Assignment>,
     pub(crate) variable_commands: Vec<VariableCommand>,
     pub(crate) unanalyzed: Vec<UnanalyzedSource>,
+    /// Bytes of inline script re-parsed for this file so far, at every nesting depth.
+    pub(crate) inline_bytes: usize,
+    pub(crate) inline_limit_reported: bool,
 }
 
 impl ExtractionResult {
@@ -53,7 +59,8 @@ impl ExtractionResult {
             .invocations
             .iter_mut()
             .map(|i| &mut i.location)
-            .chain(self.aws_variables.iter_mut().map(|v| &mut v.location))
+            .chain(self.indirect_commands.iter_mut().map(|i| &mut i.location))
+            .chain(self.assignments.iter_mut().map(|v| &mut v.location))
             .chain(self.variable_commands.iter_mut().map(|c| &mut c.location))
             .chain(self.unanalyzed.iter_mut().map(|u| &mut u.location));
         for location in locations {
@@ -70,8 +77,11 @@ impl ExtractionResult {
 impl IrExtend for ExtractionResult {
     fn extend_from(&mut self, other: Self) {
         self.invocations.extend(other.invocations);
-        self.aws_variables.extend(other.aws_variables);
+        self.indirect_commands.extend(other.indirect_commands);
+        self.assignments.extend(other.assignments);
         self.variable_commands.extend(other.variable_commands);
         self.unanalyzed.extend(other.unanalyzed);
+        self.inline_bytes += other.inline_bytes;
+        self.inline_limit_reported |= other.inline_limit_reported;
     }
 }

@@ -28,8 +28,9 @@ use crate::extraction::framework::{
     LanguageExtractor, LanguageExtractorSet, MatchOutput, SdkExtractor, UtilitiesModel,
 };
 use crate::extraction::shell::extractors::{
-    AwsCommandExtractor, AwsVariableExtractor, HeredocScriptExtractor, InlineScriptExtractor,
-    OpaqueInterpreterExtractor, UnresolvedCommandExtractor, VariableCommandExtractor,
+    AwsCommandExtractor, HeredocScriptExtractor, IndirectCommandExtractor, InlineScriptExtractor,
+    OpaqueInterpreterExtractor, UnresolvedCommandExtractor, VariableAssignmentExtractor,
+    VariableCommandExtractor,
 };
 use crate::extraction::shell::model::CLI_MODEL;
 use crate::extraction::shell::types::ExtractionResult;
@@ -37,6 +38,17 @@ use crate::extraction::{SdkMethodCall, ServiceModelIndex};
 
 /// How deep inline scripts (`bash -c "bash -c '...'"`) are followed.
 pub(crate) const MAX_INLINE_DEPTH: usize = 3;
+
+/// How many bytes of inline script are re-parsed for one file, over all nesting depths.
+/// Nested command substitutions make the same text reachable from many inline scripts,
+/// so the depth cap alone does not bound the work.
+pub(crate) const MAX_INLINE_BYTES: usize = 1024 * 1024;
+
+/// The longest variable value substituted into a command run through that variable.
+pub(crate) const MAX_VARIABLE_VALUE_BYTES: usize = 4 * 1024;
+
+/// How many bytes of commands run through variables are re-parsed for one extraction.
+pub(crate) const MAX_EXPANDED_BYTES: usize = 1024 * 1024;
 
 /// The rule set for a script nested `depth` levels inside inline scripts.
 /// Rule order matters: the first rule that matches a node wins.
@@ -47,11 +59,12 @@ fn build_extractor_set(depth: usize) -> LanguageExtractorSet<Bash, ExtractionRes
             Box::new(AwsCommandExtractor)
                 as Box<dyn SdkExtractor<Bash, ExtractionResult = ExtractionResult>>,
             Box::new(UnresolvedCommandExtractor),
-            Box::new(AwsVariableExtractor),
+            Box::new(VariableAssignmentExtractor),
             Box::new(VariableCommandExtractor),
             Box::new(InlineScriptExtractor { depth }),
             Box::new(HeredocScriptExtractor { depth }),
             Box::new(OpaqueInterpreterExtractor),
+            Box::new(IndirectCommandExtractor),
         ],
     )
     .expect("shell extractor labels must be unique")

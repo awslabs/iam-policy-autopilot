@@ -34,6 +34,24 @@ impl VariableTypeTracker {
     SdkObjectKind::Resource
 )]
 #[case("boto3.resource('s3')", "s3_res", "s3", SdkObjectKind::Resource)]
+#[case(
+    "boto3.client(service_name='sqs')",
+    "sqs_client",
+    "sqs",
+    SdkObjectKind::Client
+)]
+#[case(
+    "boto3.client(region_name='us-east-1', service_name=\"sqs\")",
+    "sqs_client",
+    "sqs",
+    SdkObjectKind::Client
+)]
+#[case(
+    "boto3.resource(service_name='dynamodb')",
+    "table_res",
+    "dynamodb",
+    SdkObjectKind::Resource
+)]
 fn test_direct_assignment_tracking(
     #[case] rhs: &str,
     #[case] var_name: &str,
@@ -134,6 +152,13 @@ upload(s3)
     "dynamodb",
     "dynamodb",
     SdkObjectKind::Resource
+)]
+#[case(
+    "session.client(service_name='sqs')",
+    "boto3.Session()",
+    "sqs_client",
+    "sqs",
+    SdkObjectKind::Client
 )]
 #[case(
     "session.client('s3', endpoint_url='http://localhost:4566')",
@@ -1178,4 +1203,16 @@ def process_data():
     let function_service =
         tracker.get_service_for_variable_in_context("client", Some("process_data"));
     assert_ne!(module_service, function_service);
+}
+
+#[rstest]
+#[case::variable_value("client = boto3.client(service_name=name)")]
+#[case::other_keyword_only("client = boto3.client(region_name='sqs')")]
+fn test_service_name_must_be_a_literal_service_argument(#[case] assignment: &str) {
+    let source_code = format!("import boto3\n{assignment}\n");
+    let ast = create_ast(&source_code);
+    let mut tracker = VariableTypeTracker::new();
+    tracker.track_boto3_assignments(&ast);
+
+    assert!(tracker.get_service_for_variable("client").is_none());
 }

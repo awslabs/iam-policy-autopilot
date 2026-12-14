@@ -1,8 +1,17 @@
 ## Unreleased
 
+### Added
+
+- Shell scripts (`.sh`, `.bash`) that call the AWS CLI v2 are now analyzed (`--language shell`). `aws <service> <operation>` maps to the API operation of the same name and `aws <service> wait <waiter>` to the operation the waiter polls; commands that are not a single operation (`aws s3 cp`, `aws logs tail`, ...) are mapped through `aws-cli-custom-commands.json`. Commands are found behind `sudo`/`env`/`xargs`, inside `bash -c`, `eval` and here-documents, and when run through a variable assigned in the same file. The `tree-sitter-bash` grammar is enabled in `ast-grep-language`.
+- Policy output can now carry `UnanalyzedSource` warnings: source that may call AWS but could not be mapped to operations, with a reason and a source location. The shell extractor reports commands with a non-literal service or operation, inline code in other languages, custom AWS CLI commands that are not modeled, and commands that may run the AWS CLI through a wrapper or variable it does not recognize.
+- Rust source files (`.rs`) using the AWS SDK for Rust are now analyzed. Fluent operations (`client.get_object().send().await`), paginators, waiters (`wait_until_*`), and `aws_config::sts::AssumeRoleProvider` (as `sts:AssumeRole`) are extracted, including calls inside macro bodies such as `tokio::try_join!`. A call is matched to a service through its receiver's type (`aws_sdk_<service>::Client`, through fields, bindings, parameters, aliases, generic bounds and `Deref`); calls on non-SDK types are dropped, and calls on unresolved receivers are kept only with a `.send()`/`.wait()` terminal in a file that names that service's client. Code under `#[cfg(test)]`, including out-of-line `#[cfg(test)] mod tests;` files, is skipped. The `tree-sitter-rust` grammar is enabled in `ast-grep-language`. (#59)
+
 ### Fixed
 
 - Resources for an action that belongs to a different service than the operation authorizing it are now taken from the action's own service reference. Previously they were looked up in the operation's service reference by bare action name, so `iam:PassRole` fell back to `Resource: "*"` and `s3-object-lambda:GetObject` or `s3express:PutLifecycleConfiguration` were scoped to S3 general purpose bucket ARNs that never match those actions.
+- Python calls made directly on a client constructor, such as `boto3.client("sqs").list_queues()`, now resolve to the service named in the constructor. Previously the method name was matched against every service that has an operation of that name, so the policy could include actions for unrelated services. The same applies to `boto3.resource(...)`, to `client`/`resource` on a `boto3.Session()` variable, and to an inline `boto3.Session(...)`.
+- Python paginators now resolve to the service of the client that creates them, whether the client is a tracked variable (`c.get_paginator("list_queues")`) or constructed inline (`boto3.client("sqs").get_paginator(...)`). Previously the paginated operation was matched against every service with an operation of that name.
+- Python clients and resources created with the service passed as a keyword, such as `boto3.client(service_name="sqs")`, now resolve to that service. Previously only a positional service name was recognized.
 
 ## [0.4.0] - 2026-10-29
 

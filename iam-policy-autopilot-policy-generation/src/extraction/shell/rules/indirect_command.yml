@@ -1,0 +1,16 @@
+# Any other command with a literal `aws` word followed by command words, such as
+# `retry 3 aws s3 ls` or `find . -exec aws s3 cp {} s3://b/ \;`. Whether it really
+# runs the AWS CLI is unknown, so it is reported, not analyzed. Commands that only
+# print or search text, or that run on another host, are left out.
+kind: command
+all:
+  - not:
+      has:
+        field: name
+        regex: '^(echo|printf|grep|egrep|fgrep|rg|man|ssh|scp)$'
+  - has:
+      pattern: $INDIRECT
+      all:
+        - kind: word
+        - regex: '^(.*/)?aws$'
+        - matches: command-words

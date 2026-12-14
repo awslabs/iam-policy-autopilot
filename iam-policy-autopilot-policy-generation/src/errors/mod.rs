@@ -35,7 +35,7 @@ pub enum ExtractorError {
     },
 
     /// Unsupported programming language errors
-    #[error("Unsupported language for file '{path}' with extension '{extension}'. Supported languages: Python, TypeScript, JavaScript, Go, Java, Shell (AWS CLI)")]
+    #[error("Unsupported language for file '{path}' with extension '{extension}'. Supported languages: Python, TypeScript, JavaScript, Go, Java, Rust, Shell (AWS CLI)")]
     UnsupportedFileLanguage {
         /// Path to the file with unsupported language
         path: PathBuf,
@@ -44,7 +44,7 @@ pub enum ExtractorError {
     },
 
     /// Unsupported programming language errors
-    #[error("Unsupported language. Supported languages: Python, TypeScript, JavaScript, Go, Java, Shell (AWS CLI)")]
+    #[error("Unsupported language. Supported languages: Python, TypeScript, JavaScript, Go, Java, Rust, Shell (AWS CLI)")]
     UnsupportedLanguage {
         /// Unsupported language
         language: String,

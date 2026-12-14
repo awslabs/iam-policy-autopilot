@@ -3,14 +3,14 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::extractor_set;
 use super::model::CliModel;
-use super::types::{AwsVariable, ExtractionResult, Invocation, VariableCommand};
+use super::types::{Assignment, ExtractionResult, Invocation, VariableCommand};
+use super::{extractor_set, MAX_EXPANDED_BYTES, MAX_VARIABLE_VALUE_BYTES};
 use crate::extraction::framework::{MatchOutput, UtilitiesModel};
 use crate::extraction::{
     SdkMethodCall, SdkMethodCallMetadata, ServiceModelIndex, UnanalyzedReason, UnanalyzedSource,
 };
-use crate::{Language, SourceFile};
+use crate::{Language, Location, SourceFile};
 
 /// What an invocation resolves to.
 #[derive(Debug, PartialEq, Eq)]
@@ -79,11 +79,12 @@ pub(crate) fn resolve(
 }
 
 /// The assignment in effect where `command` runs: the last one before it in the same
-/// file, or the first one in the file when none comes before (a function defined early).
+/// file. When none comes before (a function defined ahead of the assignment), the first
+/// assignment of the AWS CLI in the file.
 fn assignment_for<'a>(
     command: &VariableCommand,
-    assignments: &HashMap<(&Path, &str), Vec<&'a AwsVariable>>,
-) -> Option<&'a AwsVariable> {
+    assignments: &HashMap<(&Path, &str), Vec<&'a Assignment>>,
+) -> Option<&'a Assignment> {
     let candidates = assignments.get(&(
         command.location.file_path.as_path(),
         command.variable.as_str(),
@@ -91,22 +92,28 @@ fn assignment_for<'a>(
     candidates
         .iter()
         .rev()
-        .find(|v| v.location.start_position <= command.location.start_position)
-        .or(candidates.first())
+        .find(|a| a.location.start_position <= command.location.start_position)
+        .or_else(|| candidates.iter().find(|a| a.aws_value.is_some()))
         .copied()
 }
 
-/// Substitute the variable's value the way the shell does and analyze the result:
-/// `CMD="aws s3"` and `$CMD ls` become `aws s3 ls`.
-fn expand(command: &VariableCommand, variable: &AwsVariable) -> ExtractionResult {
+/// Substitute `value` for the variable the way the shell does and analyze the command
+/// that results: `CMD="aws s3"` and `$CMD ls` become `aws s3 ls`.
+///
+/// Only the command at the start of the substituted text is taken. Commands nested in
+/// its arguments are found by the scan of the file itself.
+fn expand(command: &VariableCommand, value: &str) -> ExtractionResult {
     let snippet = SourceFile::with_language(
         command.location.file_path.clone(),
-        format!("{} {}", variable.value, command.arguments),
+        format!("{value} {}", command.arguments),
         Language::Shell,
     );
     let mut expanded = extractor_set(1)
-        .extract_from_source(&snippet)
+        .extract_first_from_source(&snippet)
         .unwrap_or_default();
+    let at_start = |location: &Location| location.start_position == (1, 1);
+    expanded.invocations.retain(|i| at_start(&i.location));
+    expanded.unanalyzed.retain(|u| at_start(&u.location));
     for invocation in &mut expanded.invocations {
         invocation.location = command.location.clone();
     }
@@ -116,36 +123,106 @@ fn expand(command: &VariableCommand, variable: &AwsVariable) -> ExtractionResult
     expanded
 }
 
+fn operations(
+    invocation: &Invocation,
+    index: &ServiceModelIndex,
+    cli: &CliModel,
+    custom_commands: &UtilitiesModel,
+) -> Vec<(String, String)> {
+    match resolve(invocation, index, cli, custom_commands) {
+        Resolution::Operations(operations) => operations,
+        Resolution::Unknown(_) => Vec::new(),
+    }
+}
+
 pub(crate) fn match_invocations(
     ir: &ExtractionResult,
     index: &ServiceModelIndex,
     cli: &CliModel,
     custom_commands: &UtilitiesModel,
 ) -> MatchOutput {
-    let mut assignments: HashMap<(&Path, &str), Vec<&AwsVariable>> = HashMap::new();
-    for variable in &ir.aws_variables {
+    let mut assignments: HashMap<(&Path, &str), Vec<&Assignment>> = HashMap::new();
+    for assignment in &ir.assignments {
         assignments
             .entry((
-                variable.location.file_path.as_path(),
-                variable.name.as_str(),
+                assignment.location.file_path.as_path(),
+                assignment.name.as_str(),
             ))
             .or_default()
-            .push(variable);
+            .push(assignment);
     }
-
-    // A command run through a variable counts only if the file assigns the AWS CLI to it.
-    let expanded: Vec<ExtractionResult> = ir
-        .variable_commands
-        .iter()
-        .filter_map(|command| Some(expand(command, assignment_for(command, &assignments)?)))
-        .collect();
 
     let mut output = MatchOutput {
         calls: Vec::new(),
         unanalyzed: ir.unanalyzed.clone(),
     };
-    for result in &expanded {
-        output.unanalyzed.extend(result.unanalyzed.iter().cloned());
+    let report = |output: &mut MatchOutput, reason, expr: &str, location: &Location| {
+        output
+            .unanalyzed
+            .push(UnanalyzedSource::new(reason, expr, location.clone()));
+    };
+
+    // Commands run through a variable.
+    let mut expanded: Vec<ExtractionResult> = Vec::new();
+    let mut expanded_bytes = 0;
+    for command in &ir.variable_commands {
+        let expr = format!("${} {}", command.variable, command.arguments.trim_start());
+        let assignment = assignment_for(command, &assignments);
+        let value = match assignment {
+            // Assigned something that is not the AWS CLI.
+            Some(Assignment {
+                aws_value: None, ..
+            }) => continue,
+            Some(Assignment {
+                aws_value: Some(value),
+                ..
+            }) => value.as_str(),
+            // Never assigned in this file. It may come from the environment or a
+            // sourced file, so see what the command would be if it held the AWS CLI.
+            None => "aws",
+        };
+
+        expanded_bytes += value.len() + command.arguments.len();
+        if value.len() > MAX_VARIABLE_VALUE_BYTES || expanded_bytes > MAX_EXPANDED_BYTES {
+            if assignment.is_some() {
+                report(
+                    &mut output,
+                    UnanalyzedReason::InlineScriptLimit,
+                    &expr,
+                    &command.location,
+                );
+            }
+            continue;
+        }
+
+        let result = expand(command, value);
+        if assignment.is_some() {
+            output.unanalyzed.extend(result.unanalyzed.iter().cloned());
+            expanded.push(result);
+        } else if result
+            .invocations
+            .iter()
+            .any(|i| !operations(i, index, cli, custom_commands).is_empty())
+        {
+            report(
+                &mut output,
+                UnanalyzedReason::IndirectCommand,
+                &expr,
+                &command.location,
+            );
+        }
+    }
+
+    // Commands with a literal `aws` word behind a command that is not recognized.
+    for invocation in &ir.indirect_commands {
+        if !operations(invocation, index, cli, custom_commands).is_empty() {
+            report(
+                &mut output,
+                UnanalyzedReason::IndirectCommand,
+                &invocation.expr,
+                &invocation.location,
+            );
+        }
     }
 
     let invocations = ir
@@ -168,11 +245,9 @@ pub(crate) fn match_invocations(
                         metadata: Some(metadata.clone()),
                     }));
             }
-            Resolution::Unknown(reason) => output.unanalyzed.push(UnanalyzedSource::new(
-                reason,
-                invocation.expr.clone(),
-                invocation.location.clone(),
-            )),
+            Resolution::Unknown(reason) => {
+                report(&mut output, reason, &invocation.expr, &invocation.location);
+            }
         }
     }
 
@@ -181,7 +256,7 @@ pub(crate) fn match_invocations(
             "{}: not analyzed ({}): {}",
             item.location.to_gnu_format(),
             item.reason.description(),
-            item.expr.lines().next().unwrap_or_default()
+            item.expr
         );
     }
     output

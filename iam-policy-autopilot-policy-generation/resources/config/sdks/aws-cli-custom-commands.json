@@ -297,6 +297,18 @@
       },
       "monitor-express-gateway-service": {
         "Unmodeled": true
+      },
+      "execute-command": {
+        "Operations": [
+          {
+            "Service": "ecs",
+            "Name": "ExecuteCommand"
+          },
+          {
+            "Service": "ecs",
+            "Name": "DescribeTasks"
+          }
+        ]
       }
     },
     "eks": {
@@ -354,6 +366,34 @@
       },
       "create-cluster": {
         "Unmodeled": true
+      },
+      "describe-cluster": {
+        "Operations": [
+          {
+            "Service": "emr",
+            "Name": "DescribeCluster"
+          },
+          {
+            "Service": "emr",
+            "Name": "ListInstanceGroups"
+          },
+          {
+            "Service": "emr",
+            "Name": "ListInstanceFleets"
+          },
+          {
+            "Service": "emr",
+            "Name": "ListBootstrapActions"
+          }
+        ]
+      },
+      "add-instance-groups": {
+        "Operations": [
+          {
+            "Service": "emr",
+            "Name": "AddInstanceGroups"
+          }
+        ]
       }
     },
     "emr-containers": {
@@ -406,6 +446,14 @@
           {
             "Service": "logs",
             "Name": "FilterLogEvents"
+          }
+        ]
+      },
+      "start-live-tail": {
+        "Operations": [
+          {
+            "Service": "logs",
+            "Name": "StartLiveTail"
           }
         ]
       }
@@ -485,6 +533,14 @@
           {
             "Service": "s3",
             "Name": "AbortMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "GetObjectTagging"
+          },
+          {
+            "Service": "s3",
+            "Name": "PutObjectTagging"
           }
         ]
       },
@@ -533,6 +589,14 @@
           {
             "Service": "s3",
             "Name": "DeleteObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "GetObjectTagging"
+          },
+          {
+            "Service": "s3",
+            "Name": "PutObjectTagging"
           }
         ]
       },
@@ -581,6 +645,14 @@
           {
             "Service": "s3",
             "Name": "DeleteObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "GetObjectTagging"
+          },
+          {
+            "Service": "s3",
+            "Name": "PutObjectTagging"
           }
         ]
       },
@@ -673,6 +745,9 @@
     },
     "sso": {
       "login": {
+        "Operations": []
+      },
+      "logout": {
         "Operations": []
       }
     }

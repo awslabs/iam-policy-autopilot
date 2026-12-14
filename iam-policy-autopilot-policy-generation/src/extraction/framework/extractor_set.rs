@@ -104,6 +104,24 @@ where
         Ok(scan(source_file, config, &self.extractors, self.language))
     }
 
+    /// Like [`Self::extract_from_source`], but stops at the first match in document order.
+    ///
+    /// For a snippet where only the leading construct matters; the cost is one parse,
+    /// however many matches the rest of the snippet holds.
+    pub(crate) fn extract_first_from_source(&self, source_file: &SourceFile) -> Result<IR> {
+        let config = self
+            .compiled
+            .get_or_init(|| compile_rule(&self.build_combined_rule()))
+            .as_ref()
+            .map_err(|e| compile_error(source_file, e))?;
+        let ast_grep = self.language.ast_grep(&source_file.content);
+        let mut result = IR::default();
+        if let Some(node_match) = ast_grep.root().find(&config.matcher) {
+            route(&node_match, source_file, &self.extractors, &mut result);
+        }
+        Ok(result)
+    }
+
     /// Fan out across `source_files` using `spawn_blocking`, merge results, and return
     /// the combined IR.
     ///
@@ -271,17 +289,28 @@ where
     let mut result = IR::default();
 
     for node_match in ast_grep.root().find_all(&config.matcher) {
-        let env = node_match.get_env();
-
-        for extractor in extractors {
-            if env.get_match(extractor.discriminator_label()).is_some() {
-                extractor.process(&node_match, source_file, &mut result);
-                break;
-            }
-        }
+        route(&node_match, source_file, extractors, &mut result);
     }
 
     result
+}
+
+/// Hand a match to the extractor whose discriminator label it captured.
+fn route<L, IR>(
+    node_match: &ast_grep_core::NodeMatch<'_, ast_grep_core::tree_sitter::StrDoc<L>>,
+    source_file: &SourceFile,
+    extractors: &[Box<dyn SdkExtractor<L, ExtractionResult = IR>>],
+    result: &mut IR,
+) where
+    L: LanguageExt,
+{
+    let env = node_match.get_env();
+    for extractor in extractors {
+        if env.get_match(extractor.discriminator_label()).is_some() {
+            extractor.process(node_match, source_file, result);
+            break;
+        }
+    }
 }
 
 // ================================================================================================

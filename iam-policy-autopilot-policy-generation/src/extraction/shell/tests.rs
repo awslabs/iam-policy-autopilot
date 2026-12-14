@@ -62,6 +62,9 @@ async fn operations(script: &str) -> Vec<String> {
 
 #[rstest]
 #[case::plain("aws s3api get-object --bucket b --key k out", &["s3api get-object"])]
+#[case::escaped_name("\\aws sqs list-queues", &["sqs list-queues"])]
+#[case::quoted_name("\"aws\" sqs list-queues", &["sqs list-queues"])]
+#[case::located_name("$(which aws) sqs list-queues", &["sqs list-queues"])]
 #[case::absolute_path("/usr/local/bin/aws lambda invoke --function-name f out", &["lambda invoke"])]
 #[case::global_option_first("aws --region us-east-1 logs filter-log-events", &["logs filter-log-events"])]
 #[case::global_option_between("aws ec2 --output json describe-instances", &["ec2 describe-instances"])]
@@ -127,21 +130,24 @@ fn words_after_a_dynamic_argument_are_not_used(#[case] script: &str, #[case] exp
 }
 
 #[test]
-fn records_aws_variables_and_commands_run_through_variables() {
+fn records_assignments_and_commands_run_through_variables() {
     let ir = extract(
-        "AWS=\"aws --profile x\"\nexport CLI=/usr/bin/aws\nARGS=(aws s3 ls)\nOTHER=awsx\n$AWS s3 ls\n\"${ARGS[@]}\" --recursive\nls",
+        "AWS=\"aws --profile x\"\nexport CLI=/usr/bin/aws\nARGS=(aws s3 ls)\nD=${D:-aws}\nW=$(which aws)\nOTHER=awsx\n$AWS s3 ls\n\"${ARGS[@]}\" --recursive\nsudo $CLI s3 ls\nls",
     );
-    let variables: Vec<_> = ir
-        .aws_variables
+    let assignments: Vec<_> = ir
+        .assignments
         .iter()
-        .map(|v| (v.name.as_str(), v.value.as_str()))
+        .map(|v| (v.name.as_str(), v.aws_value.as_deref()))
         .collect();
     assert_eq!(
-        variables,
+        assignments,
         [
-            ("AWS", "aws --profile x"),
-            ("CLI", "/usr/bin/aws"),
-            ("ARGS", "aws s3 ls")
+            ("AWS", Some("aws --profile x")),
+            ("CLI", Some("/usr/bin/aws")),
+            ("ARGS", Some("aws s3 ls")),
+            ("D", Some("aws")),
+            ("W", Some("aws")),
+            ("OTHER", None),
         ]
     );
     let commands: Vec<_> = ir
@@ -149,7 +155,14 @@ fn records_aws_variables_and_commands_run_through_variables() {
         .iter()
         .map(|c| (c.variable.as_str(), c.arguments.as_str()))
         .collect();
-    assert_eq!(commands, [("AWS", " s3 ls"), ("ARGS", " --recursive")]);
+    assert_eq!(
+        commands,
+        [
+            ("AWS", " s3 ls"),
+            ("ARGS", " --recursive"),
+            ("CLI", " s3 ls")
+        ]
+    );
     assert!(ir.invocations.is_empty());
 }
 
@@ -195,6 +208,11 @@ fn collects_parameters() {
 #[case::heredoc("bash <<EOF\naws sqs list-queues\nEOF")]
 #[case::quoted_heredoc("sudo bash <<'EOF'\naws sqs list-queues\nEOF")]
 #[case::nested("bash -c \"sh -c 'aws sqs list-queues'\"")]
+#[case::su_c("su - deploy -c 'aws sqs list-queues'")]
+#[case::herestring("bash <<< 'aws sqs list-queues'")]
+#[case::heredoc_piped_to_shell("cat <<EOF | bash\naws sqs list-queues\nEOF")]
+#[case::trap("trap 'aws sqs list-queues' EXIT")]
+#[case::watch("watch \"aws sqs list-queues\"")]
 fn follows_inline_scripts(#[case] script: &str) {
     assert_eq!(commands(script), ["sqs list-queues"]);
 }
@@ -220,7 +238,31 @@ fn inline_nesting_is_bounded() {
     let ir = extract(&script);
     assert!(ir.invocations.is_empty());
     assert_eq!(ir.unanalyzed.len(), 1);
-    assert_eq!(ir.unanalyzed[0].reason, UnanalyzedReason::NestingTooDeep);
+    assert_eq!(ir.unanalyzed[0].reason, UnanalyzedReason::InlineScriptLimit);
+}
+
+/// Every nested `bash -c "$(...)"` is visible to the scan of the file and to each
+/// re-parse, so without a shared budget the work grows with the cube of the nesting.
+#[test]
+fn inline_fan_out_is_bounded() {
+    let mut script = "aws sqs list-queues".to_string();
+    for _ in 0..300 {
+        script = format!("bash -c \"$({script})\"");
+    }
+    let start = Instant::now();
+    let ir = extract(&script);
+    let elapsed = start.elapsed();
+    assert!(
+        ir.inline_bytes <= 4 * super::MAX_INLINE_BYTES,
+        "{}",
+        ir.inline_bytes
+    );
+    assert!(ir
+        .unanalyzed
+        .iter()
+        .any(|u| u.reason == UnanalyzedReason::InlineScriptLimit));
+    assert!(ir.unanalyzed.len() < 10_000, "{}", ir.unanalyzed.len());
+    assert!(elapsed < Duration::from_secs(20), "took {elapsed:?}");
 }
 
 #[rstest]
@@ -253,6 +295,22 @@ fn foreign_interpreters_are_reported(#[case] script: &str) {
 #[case::variable_holds_whole_command("CMD=\"aws sqs list-queues\"\n$CMD", &["sqs:ListQueues"])]
 #[case::variable_holds_service("S3=\"aws s3api\"\n$S3 list-buckets --output text", &["s3:ListBuckets"])]
 #[case::array("ARGS=(aws sns list-topics)\n\"${ARGS[@]}\" --output text", &["sns:ListTopics"])]
+#[case::variable_with_default("AWS=${AWS:-aws}\n$AWS sqs list-queues", &["sqs:ListQueues"])]
+#[case::variable_located("AWS=$(command -v aws)\n$AWS sqs list-queues", &["sqs:ListQueues"])]
+#[case::variable_behind_wrapper("AWS=aws\nsudo $AWS sqs list-queues", &["sqs:ListQueues"])]
+#[case::variable_behind_eval("CMD=\"aws sqs list-queues\"\neval $CMD", &["sqs:ListQueues"])]
+#[case::variable_reassigned_to_something_else(
+    "C=\"aws sqs list-queues\"\n$C\nC=\"ls -la\"\n$C sns list-topics",
+    &["sqs:ListQueues"]
+)]
+#[case::custom_make_bucket(
+    "aws s3 mb s3://b",
+    &["s3:CreateBucket"]
+)]
+#[case::custom_command_named_like_an_operation(
+    "aws ecs execute-command --cluster c --task t --command sh --interactive",
+    &["ecs:DescribeTasks", "ecs:ExecuteCommand"]
+)]
 #[case::variable_assigned_later("f() { $AWS sqs list-queues; }\nAWS=aws\nf", &["sqs:ListQueues"])]
 #[case::variable_reassigned(
     "C=\"aws sqs list-queues\"\n$C\nC=\"aws sns list-topics\"\n$C",
@@ -297,6 +355,20 @@ async fn resolves_nothing(#[case] script: &str) {
 #[case::unknown_service("aws nosuchservice list-things", UnanalyzedReason::UnknownCommand)]
 #[case::unknown_operation("aws s3api no-such-operation", UnanalyzedReason::UnknownCommand)]
 #[case::unknown_waiter("aws ec2 wait no-such-waiter", UnanalyzedReason::UnknownCommand)]
+#[case::unknown_wrapper("retry 3 aws sqs list-queues", UnanalyzedReason::IndirectCommand)]
+#[case::find_exec(
+    "find . -exec aws s3 cp {} s3://b/ \\;",
+    UnanalyzedReason::IndirectCommand
+)]
+#[case::other_tool(
+    "aws-vault exec prod -- aws sqs list-queues",
+    UnanalyzedReason::IndirectCommand
+)]
+#[case::variable_never_assigned("$AWS sqs list-queues", UnanalyzedReason::IndirectCommand)]
+#[case::variable_value_too_long(
+    &format!("X=\"aws sqs list-queues {}\"\n$X", "a".repeat(5_000)),
+    UnanalyzedReason::InlineScriptLimit
+)]
 #[tokio::test]
 async fn reports_what_it_cannot_analyze(#[case] script: &str, #[case] expected: UnanalyzedReason) {
     let index = ServiceDiscovery::load_service_index(Language::Shell)
@@ -312,7 +384,10 @@ async fn reports_what_it_cannot_analyze(#[case] script: &str, #[case] expected: 
 #[rstest]
 #[case::analyzed("aws s3api list-buckets")]
 #[case::local("aws configure list")]
-#[case::not_aws("$OTHER s3 ls\nls -la\npython3 script.py")]
+#[case::not_aws("$DOCKER run img\nls -la\npython3 script.py\nmake aws")]
+#[case::text_only("echo aws sqs list-queues\ngrep aws sqs list-queues")]
+#[case::another_host("ssh host aws sqs list-queues")]
+#[case::variable_holds_something_else("X=echo\n$X sqs list-queues")]
 #[case::variable_without_command_words("AWS=aws\n$AWS --version")]
 #[tokio::test]
 async fn reports_nothing_when_everything_is_understood(#[case] script: &str) {
@@ -377,31 +452,70 @@ async fn engine_extracts_shell_files() {
 
 // ── bounded work on hostile input ────────────────────────────────────────────
 
-/// Inputs built to make the positional rules scan as far as they can. Each is a
-/// single command of 5,000 arguments; the limit is far above what a linear pass needs.
+/// Inputs built to make the positional rules scan as far as they can: one command of
+/// 20,000 arguments. A rule that rescans per argument takes minutes at this size.
+/// Each case also checks what was extracted: `(invocations, indirect, unanalyzed)`.
 #[rstest]
-#[case::aws_words_after_echo("echo ", "aws ", "")]
-#[case::aws_words_after_wrapper("sudo ", "aws ", "")]
-#[case::tokens_after_operation("aws ec2 describe-instances --instance-ids ", "i-1 ", "")]
-#[case::dynamic_arguments_first("aws ", "\"$x\" ", "s3 ls")]
-#[case::flags_first("aws ", "--debug ", "s3 ls")]
-#[case::tokens_after_dynamic_service("aws \"$x\" ", "a ", "")]
-#[case::tokens_after_dynamic_operation("aws s3 \"$x\" ", "a ", "")]
-#[case::tokens_after_dynamic_waiter("aws ec2 wait \"$x\" ", "a ", "")]
-#[case::words_before_wrapped_aws("sudo ", "a ", "aws s3 ls")]
-#[case::words_of_another_program("docker ", "run ", "")]
-#[case::words_after_variable("$X ", "foo ", "")]
-#[case::words_after_aws_variable("X=aws\n$X ", "foo ", "")]
+#[case::aws_words_after_echo("echo ", "aws ", "", (0, 0, 0))]
+#[case::aws_words_after_wrapper("sudo ", "aws ", "", (1, 0, 0))]
+#[case::aws_words_after_other_command("foo ", "aws ", "", (0, 1, 0))]
+#[case::flagged_aws_words_after_other_command("foo ", "aws --debug ", "", (0, 1, 0))]
+#[case::tokens_after_operation("aws ec2 describe-instances --instance-ids ", "i-1 ", "", (1, 0, 0))]
+#[case::dynamic_arguments_first("aws ", "\"$x\" ", "s3 ls", (0, 0, 1))]
+#[case::flags_first("aws ", "--debug ", "s3 ls", (1, 0, 0))]
+#[case::tokens_after_dynamic_service("aws \"$x\" ", "a ", "", (0, 0, 1))]
+#[case::tokens_after_dynamic_operation("aws s3 \"$x\" ", "a ", "", (1, 0, 0))]
+#[case::tokens_after_dynamic_waiter("aws ec2 wait \"$x\" ", "a ", "", (1, 0, 0))]
+#[case::words_before_wrapped_aws("sudo ", "a ", "aws s3 ls", (1, 0, 0))]
+#[case::variables_after_wrapper("sudo ", "$A ", "", (0, 0, 0))]
+#[case::words_of_another_program("docker ", "run ", "", (0, 0, 0))]
+#[case::words_after_variable("$X ", "foo ", "", (0, 0, 0))]
+#[case::words_after_aws_variable("X=aws\n$X ", "foo ", "", (0, 0, 0))]
+#[case::strings_after_trap("trap ", "\"x\" ", "", (0, 0, 0))]
 fn hostile_commands_finish_quickly(
     #[case] prefix: &str,
     #[case] repeated: &str,
     #[case] suffix: &str,
+    #[case] expected: (usize, usize, usize),
 ) {
-    let script = format!("{prefix}{}{suffix}\n", repeated.repeat(5_000));
+    let script = format!("{prefix}{}{suffix}\n", repeated.repeat(20_000));
     let start = Instant::now();
-    extract(&script);
+    let ir = extract(&script);
     let elapsed = start.elapsed();
-    assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
+    assert_eq!(
+        (
+            ir.invocations.len(),
+            ir.indirect_commands.len(),
+            ir.unanalyzed.len()
+        ),
+        expected
+    );
+    assert!(elapsed < Duration::from_secs(20), "took {elapsed:?}");
+}
+
+/// One long value used many times, and variable commands nested in each other's
+/// arguments, are both bounded by the substitution budget.
+#[rstest]
+#[case::long_value_used_often(format!("X=\"aws sqs list-queues {}\"\n{}", "a".repeat(4_000), "$X\n".repeat(5_000)))]
+#[case::nested_uses({
+    let mut script = "$X sqs list-queues".to_string();
+    for _ in 0..500 {
+        script = format!("$X sqs list-queues $({script})");
+    }
+    format!("X=aws\n{script}")
+})]
+#[tokio::test]
+async fn variable_substitution_is_bounded(#[case] script: String) {
+    let index = ServiceDiscovery::load_service_index(Language::Shell)
+        .await
+        .expect("service index should load");
+    let extractor = ShellLanguageExtractor;
+    let start = Instant::now();
+    let output = extractor.match_all(&extract(&script), &index, extractor.utilities_model());
+    let elapsed = start.elapsed();
+    assert!(!output.calls.is_empty());
+    assert!(output.calls.iter().all(|c| c.name == "ListQueues"));
+    assert!(elapsed < Duration::from_secs(20), "took {elapsed:?}");
 }
 
 #[test]
