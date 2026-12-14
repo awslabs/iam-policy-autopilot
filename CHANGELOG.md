@@ -1,5 +1,9 @@
 ## Unreleased
 
+### Added
+
+- Rust source files (`.rs`) using the AWS SDK for Rust are now analyzed. Fluent operations (`client.get_object().send().await`), paginators, waiters (`wait_until_*`), and `aws_config::sts::AssumeRoleProvider` (as `sts:AssumeRole`) are extracted, including calls inside macro bodies such as `tokio::try_join!`. A call is matched to a service through its receiver's type (`aws_sdk_<service>::Client`, through fields, bindings, parameters, aliases, generic bounds and `Deref`); calls on non-SDK types are dropped, and calls on unresolved receivers are kept only with a `.send()`/`.wait()` terminal in a file that names that service's client. Code under `#[cfg(test)]`, including out-of-line `#[cfg(test)] mod tests;` files, is skipped. The `tree-sitter-rust` grammar is enabled in `ast-grep-language`. (#59)
+
 ### Fixed
 
 - Resources for an action that belongs to a different service than the operation authorizing it are now taken from the action's own service reference. Previously they were looked up in the operation's service reference by bare action name, so `iam:PassRole` fell back to `Resource: "*"` and `s3-object-lambda:GetObject` or `s3express:PutLifecycleConfiguration` were scoped to S3 general purpose bucket ARNs that never match those actions.

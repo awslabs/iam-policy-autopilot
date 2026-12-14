@@ -15,6 +15,7 @@ pub(crate) mod go;
 pub(crate) mod java;
 pub(crate) mod javascript;
 pub(crate) mod python;
+pub(crate) mod rust;
 pub(crate) mod sdk_model;
 pub(crate) mod service_hints;
 pub(crate) mod shared;

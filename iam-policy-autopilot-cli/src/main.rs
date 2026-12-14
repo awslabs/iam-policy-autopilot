@@ -214,7 +214,7 @@ and basic metadata without enrichment."
         /// Source files to analyze for SDK method extraction
         #[arg(required = true, num_args = 1.., long_help = "One or more source code files to analyze. \
 Supports multiple programming languages including Python (.py), TypeScript (.ts), JavaScript (.js), \
-Go (.go), Java (.java), and others. Files are processed concurrently for better performance.")]
+Go (.go), Java (.java), Rust (.rs), and others. Files are processed concurrently for better performance.")]
         source_files: Vec<PathBuf>,
 
         /// Enable debug logging output to stderr (most verbose)
@@ -286,6 +286,7 @@ Supported source languages and SDKs:
   JavaScript  JavaScript v3
   TypeScript  JavaScript v3
   Python      Boto3, Botocore
+  Rust        AWS SDK for Rust
 
 To generate from a Terraform plan (the plan must be in JSON form):
   terraform plan -out=plan.tfplan

@@ -404,6 +404,8 @@ impl ServiceDiscovery {
     /// - **Java**: SDK codegen method name (`CreateDBCluster` → `createDBCluster`)
     /// - **TypeScript/JavaScript**: modeled `PascalCase` command name
     /// - **Go**: `PascalCase` unchanged (`GetObject` → `GetObject`)
+    /// - **Rust**: lowercased lookup key (`GetObject` → `getobject`), matched against the
+    ///   snake_case method with `_` removed
     // Not part of the stable public API. Exposed only so that integration tests in tests/
     // can call this without duplicating the conversion logic (including the PythonNameMap
     // lookup table built from botocore's xform_name at build time).
@@ -425,6 +427,9 @@ impl ServiceDiscovery {
                 operation_name.to_string()
             }
             Language::Java => Self::java_uncapitalize(operation_name),
+            // Rust (smithy-rs) methods are snake_case; the Rust matcher normalizes them by
+            // removing `_` and lowercasing, so the lookup key is the lowercased name.
+            Language::Rust => crate::extraction::rust::naming::operation_key(operation_name),
         }
     }
 
