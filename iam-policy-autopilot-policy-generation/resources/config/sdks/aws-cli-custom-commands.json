@@ -1,0 +1,755 @@
+{
+  "ServiceAliases": {
+    "s3api": "s3",
+    "configservice": "config",
+    "deploy": "codedeploy",
+    "eventsv2": "eventbridgev2"
+  },
+  "LocalCommands": [
+    "agent-toolkit",
+    "cli-dev",
+    "configure",
+    "help",
+    "history",
+    "login",
+    "logout",
+    "update"
+  ],
+  "Commands": {
+    "cloudformation": {
+      "deploy": {
+        "Operations": [
+          {
+            "Service": "cloudformation",
+            "Name": "GetTemplateSummary"
+          },
+          {
+            "Service": "cloudformation",
+            "Name": "DescribeStacks"
+          },
+          {
+            "Service": "cloudformation",
+            "Name": "CreateChangeSet"
+          },
+          {
+            "Service": "cloudformation",
+            "Name": "DescribeChangeSet"
+          },
+          {
+            "Service": "cloudformation",
+            "Name": "ExecuteChangeSet"
+          },
+          {
+            "Service": "s3",
+            "Name": "HeadObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "PutObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "CreateMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "UploadPart"
+          },
+          {
+            "Service": "s3",
+            "Name": "CompleteMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "AbortMultipartUpload"
+          }
+        ]
+      },
+      "package": {
+        "Operations": [
+          {
+            "Service": "s3",
+            "Name": "HeadObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "PutObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "CreateMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "UploadPart"
+          },
+          {
+            "Service": "s3",
+            "Name": "CompleteMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "AbortMultipartUpload"
+          }
+        ]
+      }
+    },
+    "cloudfront": {
+      "sign": {
+        "Operations": []
+      }
+    },
+    "cloudtrail": {
+      "validate-logs": {
+        "Unmodeled": true
+      },
+      "verify-query-results": {
+        "Unmodeled": true
+      }
+    },
+    "cloudwatch": {
+      "get-otel-enrichment": {
+        "Operations": [
+          {
+            "Service": "cloudwatch",
+            "Name": "GetOTelEnrichment"
+          }
+        ]
+      },
+      "start-otel-enrichment": {
+        "Operations": [
+          {
+            "Service": "cloudwatch",
+            "Name": "StartOTelEnrichment"
+          }
+        ]
+      },
+      "stop-otel-enrichment": {
+        "Operations": [
+          {
+            "Service": "cloudwatch",
+            "Name": "StopOTelEnrichment"
+          }
+        ]
+      }
+    },
+    "codeartifact": {
+      "login": {
+        "Operations": [
+          {
+            "Service": "codeartifact",
+            "Name": "GetAuthorizationToken"
+          },
+          {
+            "Service": "codeartifact",
+            "Name": "GetRepositoryEndpoint"
+          }
+        ]
+      }
+    },
+    "codecommit": {
+      "credential-helper": {
+        "Operations": []
+      }
+    },
+    "configservice": {
+      "get-status": {
+        "Operations": [
+          {
+            "Service": "config",
+            "Name": "DescribeConfigurationRecorderStatus"
+          },
+          {
+            "Service": "config",
+            "Name": "DescribeDeliveryChannelStatus"
+          }
+        ]
+      },
+      "subscribe": {
+        "Unmodeled": true
+      }
+    },
+    "datapipeline": {
+      "list-runs": {
+        "Unmodeled": true
+      },
+      "create-default-roles": {
+        "Unmodeled": true
+      }
+    },
+    "ddb": {
+      "select": {
+        "Operations": [
+          {
+            "Service": "dynamodb",
+            "Name": "Scan"
+          },
+          {
+            "Service": "dynamodb",
+            "Name": "Query"
+          }
+        ]
+      },
+      "put": {
+        "Operations": [
+          {
+            "Service": "dynamodb",
+            "Name": "PutItem"
+          },
+          {
+            "Service": "dynamodb",
+            "Name": "BatchWriteItem"
+          }
+        ]
+      }
+    },
+    "deploy": {
+      "push": {
+        "Operations": [
+          {
+            "Service": "s3",
+            "Name": "PutObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "CreateMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "UploadPart"
+          },
+          {
+            "Service": "s3",
+            "Name": "CompleteMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "AbortMultipartUpload"
+          },
+          {
+            "Service": "codedeploy",
+            "Name": "RegisterApplicationRevision"
+          }
+        ]
+      },
+      "register": {
+        "Unmodeled": true
+      },
+      "deregister": {
+        "Unmodeled": true
+      },
+      "install": {
+        "Unmodeled": true
+      },
+      "uninstall": {
+        "Unmodeled": true
+      }
+    },
+    "dlm": {
+      "create-default-role": {
+        "Unmodeled": true
+      }
+    },
+    "dsql": {
+      "generate-db-connect-auth-token": {
+        "Operations": []
+      },
+      "generate-db-connect-admin-auth-token": {
+        "Operations": []
+      }
+    },
+    "dynamodb": {
+      "wizard": {
+        "Unmodeled": true
+      }
+    },
+    "ec2-instance-connect": {
+      "open-tunnel": {
+        "Unmodeled": true
+      },
+      "ssh": {
+        "Unmodeled": true
+      }
+    },
+    "ecr": {
+      "get-login-password": {
+        "Operations": [
+          {
+            "Service": "ecr",
+            "Name": "GetAuthorizationToken"
+          }
+        ]
+      }
+    },
+    "ecr-public": {
+      "get-login-password": {
+        "Operations": [
+          {
+            "Service": "ecr-public",
+            "Name": "GetAuthorizationToken"
+          }
+        ]
+      }
+    },
+    "ecs": {
+      "deploy": {
+        "Unmodeled": true
+      },
+      "monitor-express-gateway-service": {
+        "Unmodeled": true
+      },
+      "execute-command": {
+        "Operations": [
+          {
+            "Service": "ecs",
+            "Name": "ExecuteCommand"
+          },
+          {
+            "Service": "ecs",
+            "Name": "DescribeTasks"
+          }
+        ]
+      }
+    },
+    "eks": {
+      "update-kubeconfig": {
+        "Operations": [
+          {
+            "Service": "eks",
+            "Name": "DescribeCluster"
+          }
+        ]
+      },
+      "get-token": {
+        "Operations": []
+      }
+    },
+    "emr": {
+      "schedule-hbase-backup": {
+        "Unmodeled": true
+      },
+      "modify-cluster-attributes": {
+        "Unmodeled": true
+      },
+      "install-applications": {
+        "Unmodeled": true
+      },
+      "terminate-clusters": {
+        "Unmodeled": true
+      },
+      "create-default-roles": {
+        "Unmodeled": true
+      },
+      "create-hbase-backup": {
+        "Unmodeled": true
+      },
+      "disable-hbase-backups": {
+        "Unmodeled": true
+      },
+      "add-steps": {
+        "Unmodeled": true
+      },
+      "get": {
+        "Unmodeled": true
+      },
+      "put": {
+        "Unmodeled": true
+      },
+      "ssh": {
+        "Unmodeled": true
+      },
+      "socks": {
+        "Unmodeled": true
+      },
+      "restore-from-hbase-backup": {
+        "Unmodeled": true
+      },
+      "create-cluster": {
+        "Unmodeled": true
+      },
+      "describe-cluster": {
+        "Operations": [
+          {
+            "Service": "emr",
+            "Name": "DescribeCluster"
+          },
+          {
+            "Service": "emr",
+            "Name": "ListInstanceGroups"
+          },
+          {
+            "Service": "emr",
+            "Name": "ListInstanceFleets"
+          },
+          {
+            "Service": "emr",
+            "Name": "ListBootstrapActions"
+          }
+        ]
+      },
+      "add-instance-groups": {
+        "Operations": [
+          {
+            "Service": "emr",
+            "Name": "AddInstanceGroups"
+          }
+        ]
+      }
+    },
+    "emr-containers": {
+      "create-role-associations": {
+        "Unmodeled": true
+      },
+      "update-role-trust-policy": {
+        "Unmodeled": true
+      },
+      "delete-role-associations": {
+        "Unmodeled": true
+      }
+    },
+    "events": {
+      "wizard": {
+        "Unmodeled": true
+      }
+    },
+    "gamelift": {
+      "upload-build": {
+        "Unmodeled": true
+      },
+      "get-game-session-log": {
+        "Unmodeled": true
+      }
+    },
+    "iam": {
+      "wizard": {
+        "Unmodeled": true
+      }
+    },
+    "lambda": {
+      "wizard": {
+        "Unmodeled": true
+      }
+    },
+    "lambda-web": {
+      "deploy": {
+        "Unmodeled": true
+      }
+    },
+    "lightsail": {
+      "push-container-image": {
+        "Unmodeled": true
+      }
+    },
+    "logs": {
+      "tail": {
+        "Operations": [
+          {
+            "Service": "logs",
+            "Name": "FilterLogEvents"
+          }
+        ]
+      },
+      "start-live-tail": {
+        "Operations": [
+          {
+            "Service": "logs",
+            "Name": "StartLiveTail"
+          }
+        ]
+      }
+    },
+    "rds": {
+      "generate-db-auth-token": {
+        "Operations": []
+      },
+      "add-option-to-option-group": {
+        "Operations": [
+          {
+            "Service": "rds",
+            "Name": "ModifyOptionGroup"
+          }
+        ]
+      },
+      "remove-option-from-option-group": {
+        "Operations": [
+          {
+            "Service": "rds",
+            "Name": "ModifyOptionGroup"
+          }
+        ]
+      }
+    },
+    "s3": {
+      "ls": {
+        "Operations": [
+          {
+            "Service": "s3",
+            "Name": "ListBuckets"
+          },
+          {
+            "Service": "s3",
+            "Name": "ListObjectsV2"
+          }
+        ]
+      },
+      "cp": {
+        "Operations": [
+          {
+            "Service": "s3",
+            "Name": "HeadObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "GetObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "ListObjectsV2"
+          },
+          {
+            "Service": "s3",
+            "Name": "CopyObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "UploadPartCopy"
+          },
+          {
+            "Service": "s3",
+            "Name": "PutObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "CreateMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "UploadPart"
+          },
+          {
+            "Service": "s3",
+            "Name": "CompleteMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "AbortMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "GetObjectTagging"
+          },
+          {
+            "Service": "s3",
+            "Name": "PutObjectTagging"
+          }
+        ]
+      },
+      "mv": {
+        "Operations": [
+          {
+            "Service": "s3",
+            "Name": "HeadObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "GetObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "ListObjectsV2"
+          },
+          {
+            "Service": "s3",
+            "Name": "CopyObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "UploadPartCopy"
+          },
+          {
+            "Service": "s3",
+            "Name": "PutObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "CreateMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "UploadPart"
+          },
+          {
+            "Service": "s3",
+            "Name": "CompleteMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "AbortMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "DeleteObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "GetObjectTagging"
+          },
+          {
+            "Service": "s3",
+            "Name": "PutObjectTagging"
+          }
+        ]
+      },
+      "sync": {
+        "Operations": [
+          {
+            "Service": "s3",
+            "Name": "HeadObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "GetObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "ListObjectsV2"
+          },
+          {
+            "Service": "s3",
+            "Name": "CopyObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "UploadPartCopy"
+          },
+          {
+            "Service": "s3",
+            "Name": "PutObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "CreateMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "UploadPart"
+          },
+          {
+            "Service": "s3",
+            "Name": "CompleteMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "AbortMultipartUpload"
+          },
+          {
+            "Service": "s3",
+            "Name": "DeleteObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "GetObjectTagging"
+          },
+          {
+            "Service": "s3",
+            "Name": "PutObjectTagging"
+          }
+        ]
+      },
+      "rm": {
+        "Operations": [
+          {
+            "Service": "s3",
+            "Name": "ListObjectsV2"
+          },
+          {
+            "Service": "s3",
+            "Name": "DeleteObject"
+          }
+        ]
+      },
+      "mb": {
+        "Operations": [
+          {
+            "Service": "s3",
+            "Name": "CreateBucket"
+          }
+        ]
+      },
+      "rb": {
+        "Operations": [
+          {
+            "Service": "s3",
+            "Name": "ListObjectsV2"
+          },
+          {
+            "Service": "s3",
+            "Name": "DeleteObject"
+          },
+          {
+            "Service": "s3",
+            "Name": "DeleteBucket"
+          }
+        ]
+      },
+      "website": {
+        "Operations": [
+          {
+            "Service": "s3",
+            "Name": "PutBucketWebsite"
+          }
+        ]
+      },
+      "presign": {
+        "Operations": []
+      }
+    },
+    "servicecatalog": {
+      "generate": {
+        "Unmodeled": true
+      }
+    },
+    "signin": {
+      "create-oauth2-token": {
+        "Operations": [
+          {
+            "Service": "signin",
+            "Name": "CreateOAuth2Token"
+          }
+        ]
+      },
+      "create-oauth2-token-with-iam": {
+        "Operations": [
+          {
+            "Service": "signin",
+            "Name": "CreateOAuth2TokenWithIAM"
+          }
+        ]
+      },
+      "introspect-oauth2-token-with-iam": {
+        "Operations": [
+          {
+            "Service": "signin",
+            "Name": "IntrospectOAuth2TokenWithIAM"
+          }
+        ]
+      },
+      "revoke-oauth2-token-with-iam": {
+        "Operations": [
+          {
+            "Service": "signin",
+            "Name": "RevokeOAuth2TokenWithIAM"
+          }
+        ]
+      }
+    },
+    "sso": {
+      "login": {
+        "Operations": []
+      },
+      "logout": {
+        "Operations": []
+      }
+    }
+  }
+}

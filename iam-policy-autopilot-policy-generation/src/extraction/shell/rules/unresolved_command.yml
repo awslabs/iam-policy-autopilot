@@ -1,0 +1,18 @@
+# An AWS CLI command whose service is not a literal word, such as `aws "$SERVICE" list`.
+kind: command
+any:
+  - has:
+      field: name
+      pattern: $UNRESOLVED
+      all:
+        - matches: aws-name
+        - matches: dynamic-service
+  - all:
+      - has:
+          field: name
+          matches: wrapper-word
+      - has:
+          pattern: $UNRESOLVED
+          all:
+            - matches: wrapped-aws-word
+            - matches: dynamic-service

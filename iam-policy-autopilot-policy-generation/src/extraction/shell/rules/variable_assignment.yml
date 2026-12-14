@@ -1,0 +1,14 @@
+# Every variable assignment. $AWS_VALUE is captured when the value is the AWS CLI:
+# AWS=aws, AWS="aws --profile dev", CMD="aws s3 ls", CMD=(aws s3 ls),
+# AWS=${AWS:-aws}, AWS=$(which aws)
+kind: variable_assignment
+all:
+  - has:
+      field: name
+      pattern: $ASSIGNED
+  - any:
+      - has:
+          field: value
+          regex: '(?s)^(\(\s*)?["'']?((\S*/)?aws(\s.*)?|\$\{\w+:?[-=](\S*/)?aws\}|\$\((which|command -v|type -P) aws\))["'']?(\s*\))?$'
+          pattern: $AWS_VALUE
+      - kind: variable_assignment

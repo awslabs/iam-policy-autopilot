@@ -1,0 +1,96 @@
+# Shared utility rules for the AWS CLI extractor. Rule files reference these with `matches:`.
+
+# Commands that run their arguments as another command.
+wrapper-word:
+  regex: '^(.*/)?(sudo|doas|env|xargs|time|exec|command|nohup|timeout|nice|ionice|stdbuf|watch|eval|parallel)$'
+
+shell-word:
+  regex: '^(.*/)?(bash|sh|zsh|dash|ksh)$'
+
+# The AWS CLI as the command name: `aws`, `/usr/local/bin/aws`, `\aws`, `"aws"`,
+# or `$(which aws)`.
+aws-name:
+  kind: command_name
+  regex: '^(\\?["'']?(.*/)?aws["'']?|\$\((which|command -v|type -P) aws\))$'
+
+# A variable used as a command: `$AWS`, `${AWS}`, `"$AWS"`, `"${CMD[@]}"`.
+variable-use:
+  all:
+    - regex: '^"?\$\{?[A-Za-z_][A-Za-z0-9_]*(\[[@*]\])?\}?"?$'
+    - has:
+        stopBy: end
+        kind: variable_name
+        pattern: $VAR_CMD
+
+# The first `aws` among the arguments of a wrapper command: `sudo aws ...`.
+wrapped-aws-word:
+  kind: word
+  regex: '^(.*/)?aws$'
+  not:
+    follows:
+      stopBy: end
+      kind: word
+      regex: '^(.*/)?aws$'
+
+# Global options that consume the next argument (awscli/data/cli.json).
+global-value-flag:
+  kind: word
+  regex: '^--(endpoint-url|output|query|profile|region|color|ca-bundle|cli-read-timeout|cli-connect-timeout|cli-binary-format|cli-error-format)$'
+
+# A literal service, operation or waiter name.
+command-word:
+  kind: word
+  regex: '^[a-z0-9][a-z0-9-]*$'
+  not:
+    follows:
+      matches: global-value-flag
+
+# An argument that is neither an option nor a literal command word, such as "$SERVICE".
+# Command words after it cannot be trusted to be in the position they appear in.
+dynamic-argument:
+  not:
+    any:
+      - kind: word
+        regex: '^(-.*|[a-z0-9][a-z0-9-]*)$'
+      - follows:
+          matches: global-value-flag
+
+# Applied to the node that stands for `aws`: walks forward over options to the service,
+# then the operation, then (for `wait`) the waiter name. Stops at a dynamic argument.
+# The `all:` lists fix the evaluation order, so the cheap word test runs before a walk.
+command-words:
+  precedes:
+    stopBy:
+      matches: dynamic-argument
+    all:
+      - matches: command-word
+      - pattern: $SERVICE
+      - any:
+          - precedes:
+              stopBy:
+                matches: dynamic-argument
+              all:
+                - matches: command-word
+                - pattern: $OP
+                - any:
+                    - all:
+                        - regex: '^wait$'
+                        - precedes:
+                            stopBy:
+                              matches: dynamic-argument
+                            matches: command-word
+                            pattern: $SUB
+                    - kind: word
+          - kind: word
+
+# Applied to the node that stands for `aws`: a dynamic argument comes before any command word.
+dynamic-service:
+  precedes:
+    stopBy:
+      matches: command-word
+    matches: dynamic-argument
+
+script-text:
+  any:
+    - kind: string
+    - kind: raw_string

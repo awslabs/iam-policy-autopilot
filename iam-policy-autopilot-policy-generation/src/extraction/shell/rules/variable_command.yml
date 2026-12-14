@@ -1,0 +1,21 @@
+# $CMD ..., ${CMD} ..., "$CMD" ..., "${CMD[@]}" ..., sudo $CMD ...
+# A command run through a variable. If the file assigns the AWS CLI to that variable
+# (see variable_assignment.yml), the variable's value is substituted.
+kind: command
+any:
+  - has:
+      field: name
+      pattern: $VAR_NODE
+      matches: variable-use
+  - all:
+      - has:
+          field: name
+          matches: wrapper-word
+      - has:
+          pattern: $VAR_NODE
+          all:
+            - any:
+                - kind: simple_expansion
+                - kind: expansion
+                - kind: string
+            - matches: variable-use

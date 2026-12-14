@@ -85,8 +85,11 @@ This significantly reduces unnecessary permissions and generates more targeted p
 | TypeScript | [AWS SDK for JavaScript v3](https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/) |
 | Python | [Boto3](https://boto3.amazonaws.com/v1/documentation/api/latest/index.html), [Botocore](https://botocore.amazonaws.com/v1/documentation/api/latest/index.html) |
 | Rust | [AWS SDK for Rust](https://docs.aws.amazon.com/sdk-for-rust/) |
+| Shell (`.sh`, `.bash`) | [AWS CLI v2](https://docs.aws.amazon.com/cli/) |
 
 For Rust, IAM Policy Autopilot recognizes fluent operations on an `aws_sdk_<service>::Client` (`client.get_object().bucket(b).send().await`), paginators, waiters, and `aws_config::sts::AssumeRoleProvider`. A call counts when its receiver resolves to an SDK client, or, if the receiver type cannot be resolved, when the chain ends in `.send()` or `.wait(..)` and the same file names that service's client. Code under `#[cfg(test)]` is skipped.
+
+For shell scripts, IAM Policy Autopilot maps each `aws <service> <operation>` command to the API operation of the same name, and `aws <service> wait <waiter>` to the operation the waiter polls. Commands that are not a single API operation, such as `aws s3 cp` or `aws logs tail`, are mapped through a table of the operations they call. Commands are found behind `sudo`, `env`, `xargs` and similar, inside `bash -c`, `eval` and here-documents, and when run through a variable assigned in the same file (`AWS="aws --profile dev"`). A command that may call AWS but cannot be mapped, for example `aws "$SERVICE" list` or inline `python -c` code, is reported as an `UnanalyzedSource` warning in the output; the generated policy does not cover it.
 
 You can also generate policies from a [Terraform plan](https://developer.hashicorp.com/terraform/cli/commands/plan) file in JSON format, mapping the plan's resource changes to the actions the Terraform AWS provider performs — see [CLI Usage](#cli-usage). Native `.tf` configuration files are not yet supported as a direct input.
 

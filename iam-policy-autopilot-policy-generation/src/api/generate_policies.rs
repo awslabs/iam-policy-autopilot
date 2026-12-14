@@ -268,10 +268,15 @@ pub async fn generate_policies(config: &GeneratePolicyConfig) -> Result<Generate
     let ExtractedMethods {
         methods: extracted_methods,
         sdk,
-        ..
+        metadata: extraction_metadata,
     } = extract_sdk_calls(&config.extract_sdk_calls_config)
         .await
         .context("Failed to extract SDK calls from inputs")?;
+    let unanalyzed_warnings: Vec<PolicyWarning> = extraction_metadata
+        .unanalyzed
+        .iter()
+        .map(PolicyWarning::unanalyzed_source)
+        .collect();
 
     debug!(
         "Extracted {} methods, starting enrichment pipeline",
@@ -281,7 +286,9 @@ pub async fn generate_policies(config: &GeneratePolicyConfig) -> Result<Generate
     // Handle empty method lists gracefully
     if extracted_methods.is_empty() {
         info!("No methods found to process, returning empty policy list");
-        return Ok(GeneratePoliciesResult::empty());
+        let mut result = GeneratePoliciesResult::empty();
+        result.warnings = unanalyzed_warnings;
+        return Ok(result);
     }
 
     // Run the complete enrichment pipeline
@@ -374,11 +381,12 @@ pub async fn generate_policies(config: &GeneratePolicyConfig) -> Result<Generate
 
     // Recompute warnings against the final (possibly merged) policies so
     // policy indices and statements match what the caller receives
-    let warnings = PolicyWarning::warnings_for_generation(
+    let mut warnings = PolicyWarning::warnings_for_generation(
         &final_policies,
         config.max_policy_size,
         config.allow_overpermissive_wildcards_to_limit_total_output_size,
     );
+    warnings.extend(unanalyzed_warnings);
 
     #[cfg(feature = "telemetry")]
     {

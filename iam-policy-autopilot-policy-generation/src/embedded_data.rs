@@ -135,6 +135,13 @@ impl JavaSdkUtilitiesRaw {
     }
 }
 
+/// Embedded AWS CLI custom-command model (`aws-cli-custom-commands.json`): the AWS CLI
+/// commands that are not a one-to-one mapping of an API operation.
+#[derive(RustEmbed)]
+#[folder = "resources/config/sdks"]
+#[include = "aws-cli-custom-commands.json"]
+struct AwsCliCustomCommandsRaw;
+
 impl Boto3ResourcesRaw {
     /// Get a boto3 resources definition file by service name and API version
     fn get_resources_definition(service: &str, api_version: &str) -> Option<Cow<'static, [u8]>> {
@@ -333,6 +340,16 @@ impl JavaSdkData {
     /// file was not embedded (should never happen in a correctly built binary).
     pub(crate) fn get_utilities_model() -> Option<Cow<'static, [u8]>> {
         JavaSdkUtilitiesRaw::get_utilities_model()
+    }
+}
+
+/// Embedded AWS CLI data manager
+pub(crate) struct AwsCliData;
+
+impl AwsCliData {
+    /// Get the AWS CLI custom-command model as raw bytes.
+    pub(crate) fn get_custom_commands() -> Option<Cow<'static, [u8]>> {
+        AwsCliCustomCommandsRaw::get("aws-cli-custom-commands.json").map(|file| file.data)
     }
 }
 

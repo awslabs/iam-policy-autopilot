@@ -1,0 +1,33 @@
+# Commands that run a string as a shell script:
+# bash -c "<script>", su user -c '<script>', bash <<< "<script>",
+# eval "<script>", trap '<script>' EXIT, watch "<script>"
+kind: command
+any:
+  - all:
+      - has:
+          any:
+            - kind: command_name
+            - kind: word
+          regex: '^(.*/)?(bash|sh|zsh|dash|ksh|su)$'
+      - has:
+          kind: word
+          regex: '^-[a-z]*c$'
+          precedes:
+            matches: script-text
+            pattern: $INLINE
+  - all:
+      - has:
+          field: name
+          matches: shell-word
+      - has:
+          kind: herestring_redirect
+          has:
+            matches: script-text
+            pattern: $INLINE
+  - all:
+      - has:
+          field: name
+          regex: '^(eval|trap|watch|parallel)$'
+      - has:
+          matches: script-text
+          pattern: $INLINE

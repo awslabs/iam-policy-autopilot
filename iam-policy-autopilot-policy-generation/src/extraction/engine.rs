@@ -12,10 +12,11 @@ use std::time::Instant;
 
 use crate::errors::{ExtractorError, Result};
 use crate::extraction::extractor::Extractor;
-use crate::extraction::framework::{extract, LanguageExtractor};
+use crate::extraction::framework::{extract, LanguageExtractor, MatchOutput};
 use crate::extraction::java::JavaLanguageExtractor;
 use crate::extraction::rust::RustLanguageExtractor;
 use crate::extraction::sdk_model::ServiceDiscovery;
+use crate::extraction::shell::ShellLanguageExtractor;
 use crate::extraction::{self, ExtractedMethods, ExtractionMetadata, SourceFile};
 use crate::Language;
 
@@ -76,35 +77,26 @@ impl Engine {
             service_index.method_lookup.len()
         );
 
-        // Java uses the new LanguageExtractor framework.
-        if language == Language::Java {
+        // Java, Rust and Shell use the LanguageExtractor framework.
+        if matches!(language, Language::Java | Language::Rust | Language::Shell) {
             let mut metadata = ExtractionMetadata::new(source_files.clone(), Vec::new());
-            let method_calls = run(&JavaLanguageExtractor, source_files, &service_index).await?;
+            let MatchOutput {
+                calls: method_calls,
+                unanalyzed,
+            } = match language {
+                Language::Shell => {
+                    run(&ShellLanguageExtractor, source_files, &service_index).await?
+                }
+                Language::Rust => run(&RustLanguageExtractor, source_files, &service_index).await?,
+                _ => run(&JavaLanguageExtractor, source_files, &service_index).await?,
+            };
             metadata.update_method_count(method_calls.len());
+            metadata.unanalyzed = unanalyzed;
 
             let total_duration = start_time.elapsed();
             log::debug!(
-                "Java SDK method call extraction completed in {:.2}ms: {} validated SDK methods found",
+                "{language} SDK method call extraction completed in {:.2}ms: {} validated SDK methods found",
                 total_duration.as_secs_f64() * 1000.0,
-                method_calls.len()
-            );
-
-            return Ok(ExtractedMethods {
-                methods: method_calls,
-                metadata,
-                sdk: language.sdk_type(),
-            });
-        }
-
-        // Rust uses the LanguageExtractor framework too.
-        if language == Language::Rust {
-            let mut metadata = ExtractionMetadata::new(source_files.clone(), Vec::new());
-            let method_calls = run(&RustLanguageExtractor, source_files, &service_index).await?;
-            metadata.update_method_count(method_calls.len());
-
-            log::debug!(
-                "Rust SDK method call extraction completed in {:.2}ms: {} validated SDK methods found",
-                start_time.elapsed().as_secs_f64() * 1000.0,
                 method_calls.len()
             );
 
@@ -219,21 +211,24 @@ async fn run<E: LanguageExtractor>(
     extractor: &E,
     source_files: Vec<SourceFile>,
     service_index: &crate::extraction::ServiceModelIndex,
-) -> Result<Vec<crate::SdkMethodCall>> {
+) -> Result<MatchOutput> {
     let ir = extract(extractor, source_files).await?;
     let utilities = extractor.utilities_model();
-    let mut calls = extractor.match_calls(&ir, service_index, utilities);
+    let mut output = extractor.match_all(&ir, service_index, utilities);
 
     // Sort by (name, location) to produce a deterministic output order regardless
     // of which blocking task finished first during extraction.
-    calls.sort_by(|a, b| {
+    output.calls.sort_by(|a, b| {
         fn key(c: &crate::SdkMethodCall) -> impl Ord + '_ {
             (c.name.as_str(), c.metadata.as_ref().map(|m| &m.location))
         }
         key(a).cmp(&key(b))
     });
+    output
+        .unanalyzed
+        .sort_by(|a, b| a.location.cmp(&b.location));
 
-    Ok(calls)
+    Ok(output)
 }
 
 #[cfg(test)]

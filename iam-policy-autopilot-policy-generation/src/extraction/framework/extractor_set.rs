@@ -2,9 +2,9 @@
 //! using a **single AST scan per file**.
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use ast_grep_config::from_yaml_string;
+use ast_grep_config::{from_yaml_string, RuleConfig};
 use ast_grep_core::tree_sitter::LanguageExt;
 use serde::Deserialize;
 
@@ -47,6 +47,11 @@ pub(crate) struct LanguageExtractorSet<L: LanguageExt, IR> {
     /// structs that implement `Copy`, so storing one here is zero-cost.
     language: L,
     extractors: Arc<Vec<Box<dyn SdkExtractor<L, ExtractionResult = IR>>>>,
+    /// Shared ast-grep utility rules (the content under `utils:`), referenced by the
+    /// extractors' rule bodies via `matches:`. Empty when the language needs none.
+    utils_yaml: &'static str,
+    /// The compiled combined rule, built on first use by [`Self::extract_from_source`].
+    compiled: OnceLock<std::result::Result<RuleConfig<L>, String>>,
 }
 
 impl<L, IR> LanguageExtractorSet<L, IR>
@@ -72,7 +77,49 @@ where
         Ok(Self {
             language,
             extractors: Arc::new(extractors),
+            utils_yaml: "",
+            compiled: OnceLock::new(),
         })
+    }
+
+    /// Attach shared ast-grep utility rules that the extractors' rule bodies reference
+    /// via `matches:`. `utils_yaml` is the content under `utils:`, unindented.
+    #[must_use]
+    pub(crate) fn with_utils(mut self, utils_yaml: &'static str) -> Self {
+        self.utils_yaml = utils_yaml;
+        self
+    }
+
+    /// Run all extractors on one source file, synchronously.
+    ///
+    /// For extractors that re-parse an embedded snippet of the same language
+    /// (for example a script passed to `bash -c`). The combined rule is compiled once
+    /// per set, so keep the set in a `static` when calling this repeatedly.
+    pub(crate) fn extract_from_source(&self, source_file: &SourceFile) -> Result<IR> {
+        let config = self
+            .compiled
+            .get_or_init(|| compile_rule(&self.build_combined_rule()))
+            .as_ref()
+            .map_err(|e| compile_error(source_file, e))?;
+        Ok(scan(source_file, config, &self.extractors, self.language))
+    }
+
+    /// Like [`Self::extract_from_source`], but stops at the first match in document order.
+    ///
+    /// For a snippet where only the leading construct matters; the cost is one parse,
+    /// however many matches the rest of the snippet holds.
+    pub(crate) fn extract_first_from_source(&self, source_file: &SourceFile) -> Result<IR> {
+        let config = self
+            .compiled
+            .get_or_init(|| compile_rule(&self.build_combined_rule()))
+            .as_ref()
+            .map_err(|e| compile_error(source_file, e))?;
+        let ast_grep = self.language.ast_grep(&source_file.content);
+        let mut result = IR::default();
+        if let Some(node_match) = ast_grep.root().find(&config.matcher) {
+            route(&node_match, source_file, &self.extractors, &mut result);
+        }
+        Ok(result)
     }
 
     /// Fan out across `source_files` using `spawn_blocking`, merge results, and return
@@ -145,7 +192,21 @@ where
             .last()
             .unwrap_or("Unknown");
 
-        let mut yaml = format!("id: {lang_name}_combined\nlanguage: {lang_name}\nrule:\n  any:\n");
+        let mut yaml = format!("id: {lang_name}_combined\nlanguage: {lang_name}\n");
+
+        if !self.utils_yaml.trim().is_empty() {
+            yaml.push_str("utils:\n");
+            for line in self.utils_yaml.lines() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                yaml.push_str("  ");
+                yaml.push_str(line);
+                yaml.push('\n');
+            }
+        }
+
+        yaml.push_str("rule:\n  any:\n");
 
         for extractor in self.extractors.as_ref() {
             // Each line of the rule body gets indented as an any: list item.
@@ -187,36 +248,69 @@ where
     L: LanguageExt + Copy + for<'de> Deserialize<'de>,
     IR: Default,
 {
+    let config = compile_rule(combined_yaml).map_err(|e| compile_error(source_file, &e))?;
+    Ok(scan(source_file, &config, extractors, language))
+}
+
+fn compile_rule<L>(combined_yaml: &str) -> std::result::Result<RuleConfig<L>, String>
+where
+    L: LanguageExt + for<'de> Deserialize<'de>,
+{
     let globals = ast_grep_config::GlobalRules::default();
-    let configs = from_yaml_string::<L>(combined_yaml, &globals).map_err(|e| {
-        ExtractorError::method_extraction(
-            "unknown",
-            source_file.path.clone(),
-            format!("Failed to compile combined rule: {e}"),
-        )
-    })?;
+    from_yaml_string::<L>(combined_yaml, &globals)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "combined rule is empty".to_string())
+}
 
-    let config = &configs[0];
+fn compile_error(source_file: &SourceFile, error: &str) -> ExtractorError {
+    ExtractorError::method_extraction(
+        "unknown",
+        source_file.path.clone(),
+        format!("Failed to compile combined rule: {error}"),
+    )
+}
 
-    // Parse the source file into an AST using the language instance.
+/// Single AST scan — route each match to the correct extractor via discriminator label.
+fn scan<L, IR>(
+    source_file: &SourceFile,
+    config: &RuleConfig<L>,
+    extractors: &[Box<dyn SdkExtractor<L, ExtractionResult = IR>>],
+    language: L,
+) -> IR
+where
+    L: LanguageExt + Copy,
+    IR: Default,
+{
     // All ast-grep language types are unit structs (Copy), so passing by value is cheap.
     let ast_grep = language.ast_grep(&source_file.content);
 
     let mut result = IR::default();
 
-    // Single AST scan — route each match to the correct extractor via discriminator label.
     for node_match in ast_grep.root().find_all(&config.matcher) {
-        let env = node_match.get_env();
-
-        for extractor in extractors {
-            if env.get_match(extractor.discriminator_label()).is_some() {
-                extractor.process(&node_match, source_file, &mut result);
-                break;
-            }
-        }
+        route(&node_match, source_file, extractors, &mut result);
     }
 
-    Ok(result)
+    result
+}
+
+/// Hand a match to the extractor whose discriminator label it captured.
+fn route<L, IR>(
+    node_match: &ast_grep_core::NodeMatch<'_, ast_grep_core::tree_sitter::StrDoc<L>>,
+    source_file: &SourceFile,
+    extractors: &[Box<dyn SdkExtractor<L, ExtractionResult = IR>>],
+    result: &mut IR,
+) where
+    L: LanguageExt,
+{
+    let env = node_match.get_env();
+    for extractor in extractors {
+        if env.get_match(extractor.discriminator_label()).is_some() {
+            extractor.process(node_match, source_file, result);
+            break;
+        }
+    }
 }
 
 // ================================================================================================
