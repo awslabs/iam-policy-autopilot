@@ -35,6 +35,7 @@ pub(crate) mod terraform;
 pub use engine::Engine;
 pub(crate) use operation_fas_map::load_operation_fas_map;
 pub(crate) use resource_matcher::ResourceMatcher;
+pub use service_reference::AccessLevel;
 pub(crate) use service_reference::RemoteServiceReferenceLoader as ServiceReferenceLoader;
 
 /// Represents the reason why an action was added to a policy
@@ -205,6 +206,9 @@ impl Serialize for OperationSource {
 pub struct Explanations {
     /// Explanation for inclusion of an action
     pub explanation_for_action: BTreeMap<String, Explanation>,
+    /// IAM access level of each explained action, where the Service Reference states it
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub access_level_for_action: BTreeMap<String, AccessLevel>,
     /// Documentation of concepts used in the explanation for an action
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub documentation: Vec<&'static str>,
@@ -229,6 +233,7 @@ impl Explanations {
         documentation.dedup();
         Self {
             explanation_for_action: explanations,
+            access_level_for_action: BTreeMap::new(),
             documentation,
         }
     }

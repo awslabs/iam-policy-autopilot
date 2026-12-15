@@ -137,6 +137,67 @@ pub(crate) struct Action {
     pub(crate) resources: Vec<String>,
     #[serde(rename = "ActionConditionKeys")]
     pub(crate) condition_keys: Vec<String>,
+    /// Access level from the action's annotations, when the Service Reference has them.
+    #[serde(skip)]
+    pub(crate) access_level: Option<AccessLevel>,
+}
+
+/// IAM access level of an action.
+/// See <https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_understand-policy-summary-access-level-summaries.html>.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, schemars::JsonSchema)]
+#[non_exhaustive]
+pub enum AccessLevel {
+    /// Lists resources without reading their contents
+    List,
+    /// Reads resources without changing them
+    Read,
+    /// Creates, deletes or modifies resources
+    Write,
+    /// Grants or modifies resource permissions
+    PermissionsManagement,
+    /// Only changes resource tags
+    Tagging,
+}
+
+/// The `Annotations.Properties` object of an action in the service reference.
+#[derive(Deserialize)]
+struct ActionProperties {
+    #[serde(rename = "IsList")]
+    list: Option<bool>,
+    #[serde(rename = "IsPermissionManagement")]
+    permission_management: Option<bool>,
+    #[serde(rename = "IsTaggingOnly")]
+    tagging_only: Option<bool>,
+    #[serde(rename = "IsWrite")]
+    write: Option<bool>,
+}
+
+impl ActionProperties {
+    /// The access level these properties describe. `None` unless all four are present:
+    /// an action is a read only because every property says it is nothing else, so an
+    /// incomplete object must not be read as one.
+    ///
+    /// The properties overlap. A tagging or permissions management action is also
+    /// marked `IsWrite`, so the branches are a priority order, most specific first.
+    fn access_level(&self) -> Option<AccessLevel> {
+        let (permission_management, tagging_only, write, list) = (
+            self.permission_management?,
+            self.tagging_only?,
+            self.write?,
+            self.list?,
+        );
+        Some(if permission_management {
+            AccessLevel::PermissionsManagement
+        } else if tagging_only {
+            AccessLevel::Tagging
+        } else if write {
+            AccessLevel::Write
+        } else if list {
+            AccessLevel::List
+        } else {
+            AccessLevel::Read
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -225,6 +286,14 @@ where
         #[serde(rename = "ActionConditionKeys")]
         #[serde(default)]
         condition_keys: Vec<String>,
+        #[serde(rename = "Annotations")]
+        annotations: Option<TempAnnotations>,
+    }
+
+    #[derive(Deserialize)]
+    struct TempAnnotations {
+        #[serde(rename = "Properties")]
+        properties: Option<ActionProperties>,
     }
 
     let actions: Vec<TempAction> = Vec::deserialize(deserializer)?;
@@ -235,6 +304,10 @@ where
                 name: temp_action.name.clone(),
                 resources: temp_action.resources.into_iter().map(|r| r.name).collect(),
                 condition_keys: temp_action.condition_keys,
+                access_level: temp_action
+                    .annotations
+                    .and_then(|annotations| annotations.properties)
+                    .and_then(|properties| properties.access_level()),
             };
             (temp_action.name, action)
         })
@@ -571,6 +644,41 @@ impl RemoteServiceReferenceLoader {
 mod tests {
     use super::*;
     use crate::enrichment::mock_remote_service_reference;
+
+    fn properties(list: bool, permissions: bool, tagging: bool, write: bool) -> serde_json::Value {
+        serde_json::json!({
+            "IsList": list,
+            "IsPermissionManagement": permissions,
+            "IsTaggingOnly": tagging,
+            "IsWrite": write,
+        })
+    }
+
+    #[rstest::rstest]
+    #[case::read(properties(false, false, false, false), Some(AccessLevel::Read))]
+    #[case::list(properties(true, false, false, false), Some(AccessLevel::List))]
+    #[case::write(properties(false, false, false, true), Some(AccessLevel::Write))]
+    #[case::tagging(properties(false, false, true, true), Some(AccessLevel::Tagging))]
+    #[case::permissions(
+        properties(false, true, false, true),
+        Some(AccessLevel::PermissionsManagement)
+    )]
+    #[case::incomplete(serde_json::json!({"IsList": false}), None)]
+    #[case::incomplete_but_decisive(serde_json::json!({"IsPermissionManagement": true}), None)]
+    #[case::no_annotations(serde_json::Value::Null, None)]
+    fn test_action_access_level(
+        #[case] properties: serde_json::Value,
+        #[case] expected: Option<AccessLevel>,
+    ) {
+        let mut action = serde_json::json!({"Name": "DoThing"});
+        if !properties.is_null() {
+            action["Annotations"] = serde_json::json!({"Properties": properties});
+        }
+        let reference: ServiceReference =
+            serde_json::from_value(serde_json::json!({"Name": "svc", "Actions": [action]}))
+                .expect("service reference should parse");
+        assert_eq!(reference.actions["DoThing"].access_level, expected);
+    }
 
     #[tokio::test]
     async fn test_remote_loader_new() {

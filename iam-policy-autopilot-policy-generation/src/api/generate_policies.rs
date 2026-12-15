@@ -2,6 +2,7 @@ use anyhow::{anyhow, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
+use crate::enrichment::{AccessLevel, ServiceReferenceLoader};
 use log::{debug, info, trace, warn};
 
 use crate::{
@@ -356,7 +357,15 @@ pub async fn generate_policies(config: &GeneratePolicyConfig) -> Result<Generate
 
     // Generate explanations only if explain_filters is provided
     let explanations = match &config.explain_filters {
-        Some(filters) => result.explanations.filter(filters),
+        Some(filters) => {
+            let mut explanations = result.explanations.filter(filters);
+            explanations.access_level_for_action = load_access_levels(
+                enrichment_engine.service_reference_loader(),
+                explanations.explanation_for_action.keys(),
+            )
+            .await;
+            explanations
+        }
         None => Explanations::default(),
     };
 
@@ -487,10 +496,96 @@ pub(crate) async fn load_action_catalogs(
     catalogs
 }
 
+/// Look up the IAM access level of each action in its service's service reference.
+/// Actions the service reference does not describe are left out.
+async fn load_access_levels(
+    loader: &ServiceReferenceLoader,
+    actions: impl Iterator<Item = &String>,
+) -> BTreeMap<String, AccessLevel> {
+    // Group by service, so each service reference is loaded once.
+    let mut names_by_service: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for action in actions {
+        if let Some((service, name)) = action.split_once(':') {
+            names_by_service.entry(service).or_default().push(name);
+        }
+    }
+
+    let mut access_levels = BTreeMap::new();
+    for (service, names) in names_by_service {
+        let reference = match loader.load(service).await {
+            Ok(Some(reference)) => reference,
+            Ok(None) => continue,
+            Err(error) => {
+                warn!("Could not load access levels for {service}: {error}");
+                continue;
+            }
+        };
+        for name in names {
+            if let Some(level) = reference.actions.get(name).and_then(|a| a.access_level) {
+                access_levels.insert(format!("{service}:{name}"), level);
+            }
+        }
+    }
+    access_levels
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rstest::rstest;
+
+    #[tokio::test]
+    async fn test_load_access_levels() {
+        let (_server, loader) =
+            crate::enrichment::mock_remote_service_reference::setup_mock_server_with_loader().await;
+        let actions = [
+            "s3:AbortMultipartUpload", // annotated as a write in the mock
+            "s3:GetObject",            // no annotations in the mock
+            "s3:NoSuchAction",
+            "nosuchservice:DoThing",
+            "not-an-action",
+        ]
+        .map(str::to_string);
+
+        let levels = load_access_levels(&loader, actions.iter()).await;
+
+        assert_eq!(
+            levels,
+            BTreeMap::from([("s3:AbortMultipartUpload".to_string(), AccessLevel::Write)])
+        );
+    }
+
+    #[test]
+    fn test_access_levels_in_explanations_output() {
+        let mut explanations = Explanations::default();
+        assert_eq!(
+            serde_json::to_value(&explanations).expect("explanations should serialize"),
+            serde_json::json!({"ExplanationForAction": {}}),
+            "the key is omitted when there are no access levels"
+        );
+
+        explanations.access_level_for_action = BTreeMap::from([
+            ("s3:GetObject".to_string(), AccessLevel::Read),
+            ("s3:ListBucket".to_string(), AccessLevel::List),
+            ("s3:PutObject".to_string(), AccessLevel::Write),
+            (
+                "s3:PutObjectAcl".to_string(),
+                AccessLevel::PermissionsManagement,
+            ),
+            ("s3:PutObjectTagging".to_string(), AccessLevel::Tagging),
+        ]);
+        assert_eq!(
+            serde_json::to_value(&explanations).expect("explanations should serialize")
+                ["AccessLevelForAction"],
+            serde_json::json!({
+                "s3:GetObject": "Read",
+                "s3:ListBucket": "List",
+                "s3:PutObject": "Write",
+                "s3:PutObjectAcl": "PermissionsManagement",
+                "s3:PutObjectTagging": "Tagging",
+            })
+        );
+    }
 
     #[test]
     fn test_size_configuration_rejects_target_below_maximum() {
