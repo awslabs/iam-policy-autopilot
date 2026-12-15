@@ -3695,6 +3695,20 @@
     }
   },
   {
+    "resource_type": "aws_continuum_collector",
+    "create": "github.com/hashicorp/terraform-provider-aws/internal/service/continuum.(*collectorResource).Create",
+    "read": "github.com/hashicorp/terraform-provider-aws/internal/service/continuum.(*collectorResource).Read",
+    "update": "github.com/hashicorp/terraform-provider-aws/internal/service/continuum.(*collectorResource).Update",
+    "delete": "github.com/hashicorp/terraform-provider-aws/internal/service/continuum.(*collectorResource).Delete"
+  },
+  {
+    "resource_type": "aws_continuum_integration",
+    "create": "github.com/hashicorp/terraform-provider-aws/internal/service/continuum.(*integrationResource).Create",
+    "read": "github.com/hashicorp/terraform-provider-aws/internal/service/continuum.(*integrationResource).Read",
+    "update": "github.com/hashicorp/terraform-provider-aws/internal/service/continuum.(*integrationResource).Update",
+    "delete": "github.com/hashicorp/terraform-provider-aws/internal/service/continuum.(*integrationResource).Delete"
+  },
+  {
     "resource_type": "aws_controltower_baseline",
     "create": "github.com/hashicorp/terraform-provider-aws/internal/service/controltower.(*resourceBaseline).Create",
     "read": "github.com/hashicorp/terraform-provider-aws/internal/service/controltower.(*resourceBaseline).Read",
@@ -6427,6 +6441,18 @@
       "identifier_attribute": "arn",
       "list_tags_symbol": "github.com/hashicorp/terraform-provider-aws/internal/service/emrserverless.(*servicePackage).ListTags",
       "update_tags_symbol": "github.com/hashicorp/terraform-provider-aws/internal/service/emrserverless.(*servicePackage).UpdateTags"
+    }
+  },
+  {
+    "resource_type": "aws_eventbridgev2_event_bus",
+    "create": "github.com/hashicorp/terraform-provider-aws/internal/service/eventbridgev2.(*eventBusResource).Create",
+    "read": "github.com/hashicorp/terraform-provider-aws/internal/service/eventbridgev2.(*eventBusResource).Read",
+    "update": "github.com/hashicorp/terraform-provider-aws/internal/service/eventbridgev2.(*eventBusResource).Update",
+    "delete": "github.com/hashicorp/terraform-provider-aws/internal/service/eventbridgev2.(*eventBusResource).Delete",
+    "tags": {
+      "identifier_attribute": "arn",
+      "list_tags_symbol": "github.com/hashicorp/terraform-provider-aws/internal/service/eventbridgev2.(*servicePackage).ListTags",
+      "update_tags_symbol": "github.com/hashicorp/terraform-provider-aws/internal/service/eventbridgev2.(*servicePackage).UpdateTags"
     }
   },
   {
@@ -14821,6 +14847,17 @@
     "create": "github.com/hashicorp/terraform-provider-aws/internal/service/synthetics.resourceGroupAssociationCreate",
     "read": "github.com/hashicorp/terraform-provider-aws/internal/service/synthetics.resourceGroupAssociationRead",
     "delete": "github.com/hashicorp/terraform-provider-aws/internal/service/synthetics.resourceGroupAssociationDelete"
+  },
+  {
+    "resource_type": "aws_timestreaminfluxdb_db_backup",
+    "create": "github.com/hashicorp/terraform-provider-aws/internal/service/timestreaminfluxdb.(*dbBackupResource).Create",
+    "read": "github.com/hashicorp/terraform-provider-aws/internal/service/timestreaminfluxdb.(*dbBackupResource).Read",
+    "delete": "github.com/hashicorp/terraform-provider-aws/internal/service/timestreaminfluxdb.(*dbBackupResource).Delete",
+    "tags": {
+      "identifier_attribute": "arn",
+      "list_tags_symbol": "github.com/hashicorp/terraform-provider-aws/internal/service/timestreaminfluxdb.(*servicePackage).ListTags",
+      "update_tags_symbol": "github.com/hashicorp/terraform-provider-aws/internal/service/timestreaminfluxdb.(*servicePackage).UpdateTags"
+    }
   },
   {
     "resource_type": "aws_timestreaminfluxdb_db_cluster",

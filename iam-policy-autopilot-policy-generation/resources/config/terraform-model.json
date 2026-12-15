@@ -1,7 +1,7 @@
 {
   "library_name": "terraform-provider-aws",
   "language": "go",
-  "version": "v6.74.0",
+  "version": "v6.75.0",
   "call_patterns": [
     {
       "module_path": "accessanalyzer",
@@ -22328,6 +22328,118 @@
       ]
     },
     {
+      "module_path": "continuum",
+      "class_name": "collectorResource",
+      "function_name": "Create",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "continuum",
+          "operation": "CreateCollector"
+        },
+        {
+          "service": "continuum",
+          "operation": "GetCollector"
+        }
+      ]
+    },
+    {
+      "module_path": "continuum",
+      "class_name": "collectorResource",
+      "function_name": "Delete",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "continuum",
+          "operation": "DeleteCollector"
+        },
+        {
+          "service": "continuum",
+          "operation": "GetCollector"
+        }
+      ]
+    },
+    {
+      "module_path": "continuum",
+      "class_name": "collectorResource",
+      "function_name": "Read",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "continuum",
+          "operation": "GetCollector"
+        }
+      ]
+    },
+    {
+      "module_path": "continuum",
+      "class_name": "collectorResource",
+      "function_name": "Update",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "continuum",
+          "operation": "UpdateCollector"
+        }
+      ]
+    },
+    {
+      "module_path": "continuum",
+      "class_name": "integrationResource",
+      "function_name": "Create",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "continuum",
+          "operation": "CreateIntegration"
+        },
+        {
+          "service": "continuum",
+          "operation": "GetIntegration"
+        }
+      ]
+    },
+    {
+      "module_path": "continuum",
+      "class_name": "integrationResource",
+      "function_name": "Delete",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "continuum",
+          "operation": "DeleteIntegration"
+        }
+      ]
+    },
+    {
+      "module_path": "continuum",
+      "class_name": "integrationResource",
+      "function_name": "Read",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "continuum",
+          "operation": "GetIntegration"
+        }
+      ]
+    },
+    {
+      "module_path": "continuum",
+      "class_name": "integrationResource",
+      "function_name": "Update",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "continuum",
+          "operation": "GetIntegration"
+        },
+        {
+          "service": "continuum",
+          "operation": "UpdateIntegration"
+        }
+      ]
+    },
+    {
       "module_path": "controltower",
       "class_name": null,
       "function_name": "resourceControlCreate",
@@ -41415,7 +41527,7 @@
       "sdk_operations": [
         {
           "service": "efs",
-          "operation": "DescribeTags"
+          "operation": "ListTagsForResource"
         }
       ]
     },
@@ -45211,6 +45323,94 @@
         },
         {
           "service": "emr-serverless",
+          "operation": "UntagResource"
+        }
+      ]
+    },
+    {
+      "module_path": "eventbridgev2",
+      "class_name": "eventBusResource",
+      "function_name": "Create",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "eventbridgev2",
+          "operation": "CreateEventBus"
+        },
+        {
+          "service": "eventbridgev2",
+          "operation": "DescribeEventBus"
+        }
+      ]
+    },
+    {
+      "module_path": "eventbridgev2",
+      "class_name": "eventBusResource",
+      "function_name": "Delete",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "eventbridgev2",
+          "operation": "DeleteEventBus"
+        },
+        {
+          "service": "eventbridgev2",
+          "operation": "DescribeEventBus"
+        }
+      ]
+    },
+    {
+      "module_path": "eventbridgev2",
+      "class_name": "eventBusResource",
+      "function_name": "Read",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "eventbridgev2",
+          "operation": "DescribeEventBus"
+        }
+      ]
+    },
+    {
+      "module_path": "eventbridgev2",
+      "class_name": "eventBusResource",
+      "function_name": "Update",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "eventbridgev2",
+          "operation": "DescribeEventBus"
+        },
+        {
+          "service": "eventbridgev2",
+          "operation": "UpdateEventBus"
+        }
+      ]
+    },
+    {
+      "module_path": "eventbridgev2",
+      "class_name": "servicePackage",
+      "function_name": "ListTags",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "eventbridgev2",
+          "operation": "ListTagsForResource"
+        }
+      ]
+    },
+    {
+      "module_path": "eventbridgev2",
+      "class_name": "servicePackage",
+      "function_name": "UpdateTags",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "eventbridgev2",
+          "operation": "TagResource"
+        },
+        {
+          "service": "eventbridgev2",
           "operation": "UntagResource"
         }
       ]
@@ -98657,6 +98857,50 @@
     },
     {
       "module_path": "timestreaminfluxdb",
+      "class_name": "dbBackupResource",
+      "function_name": "Create",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "timestream-influxdb",
+          "operation": "CreateDbBackup"
+        },
+        {
+          "service": "timestream-influxdb",
+          "operation": "GetDbBackup"
+        }
+      ]
+    },
+    {
+      "module_path": "timestreaminfluxdb",
+      "class_name": "dbBackupResource",
+      "function_name": "Delete",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "timestream-influxdb",
+          "operation": "DeleteDbBackup"
+        },
+        {
+          "service": "timestream-influxdb",
+          "operation": "GetDbBackup"
+        }
+      ]
+    },
+    {
+      "module_path": "timestreaminfluxdb",
+      "class_name": "dbBackupResource",
+      "function_name": "Read",
+      "call_type": "instance_method",
+      "sdk_operations": [
+        {
+          "service": "timestream-influxdb",
+          "operation": "GetDbBackup"
+        }
+      ]
+    },
+    {
+      "module_path": "timestreaminfluxdb",
       "class_name": "dbClusterResource",
       "function_name": "Create",
       "call_type": "instance_method",
@@ -98668,6 +98912,10 @@
         {
           "service": "timestream-influxdb",
           "operation": "GetDbCluster"
+        },
+        {
+          "service": "timestream-influxdb",
+          "operation": "RestoreFromDbBackup"
         }
       ]
     },
@@ -98728,6 +98976,10 @@
         {
           "service": "timestream-influxdb",
           "operation": "GetDbInstance"
+        },
+        {
+          "service": "timestream-influxdb",
+          "operation": "RestoreFromDbBackup"
         }
       ]
     },
