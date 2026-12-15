@@ -2,6 +2,12 @@
 
 ### Added
 
+### Fixed
+
+## [0.5.0] - 2026-12-15
+
+### Added
+
 - Shell scripts (`.sh`, `.bash`) that call the AWS CLI v2 are now analyzed (`--language shell`). `aws <service> <operation>` maps to the API operation of the same name and `aws <service> wait <waiter>` to the operation the waiter polls; commands that are not a single operation (`aws s3 cp`, `aws logs tail`, ...) are mapped through `aws-cli-custom-commands.json`. Commands are found behind `sudo`/`env`/`xargs`, inside `bash -c`, `eval` and here-documents, and when run through a variable assigned in the same file. The `tree-sitter-bash` grammar is enabled in `ast-grep-language`.
 - Policy output can now carry `UnanalyzedSource` warnings: source that may call AWS but could not be mapped to operations, with a reason and a source location. The shell extractor reports commands with a non-literal service or operation, inline code in other languages, custom AWS CLI commands that are not modeled, and commands that may run the AWS CLI through a wrapper or variable it does not recognize.
 - `--explain` output now includes `AccessLevelForAction`: the IAM access level (`List`, `Read`, `Write`, `PermissionsManagement` or `Tagging`) of each explained action, taken from the action annotations in the service reference. Actions the service reference does not describe are left out.
