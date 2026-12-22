@@ -25,7 +25,7 @@ jobs:
     steps:
       - name: Determine event context
         id: context
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           script: |
             const event = context.eventName;
@@ -114,7 +114,7 @@ jobs:
 
       - name: Resolve mentions
         id: mentions
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           script: |
             const mapJson = process.env.SLACK_ALIAS_MAP || '{}';
@@ -178,7 +178,7 @@ jobs:
 
       - name: Send Slack notification
         continue-on-error: true
-        uses: slackapi/slack-github-action@v2
+        uses: slackapi/slack-github-action@v3
         with:
           webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
