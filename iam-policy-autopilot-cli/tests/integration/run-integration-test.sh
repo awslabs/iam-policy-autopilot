@@ -237,17 +237,15 @@ run_autopilot_fix() {
 verify_and_fix_all() {
     log_info "Starting iterative permission fix process..."
     
-    local MAX_ITERATIONS=15
+    local MAX_ITERATIONS=20
     local iteration=1
     
     while [ $iteration -le $MAX_ITERATIONS ]; do
         log_info "=== Iteration $iteration: Testing permissions ==="
         
-        # Wait for IAM propagation (except first iteration)
-        if [ $iteration -gt 1 ]; then
-            log_info "Waiting 10 seconds for IAM policy propagation..."
-            sleep 10
-        fi
+        # Wait for IAM propagation (every iteration follows a policy change)
+        log_info "Waiting 10 seconds for IAM policy propagation..."
+        sleep 10
         
         # Invoke Lambda
         aws lambda invoke \

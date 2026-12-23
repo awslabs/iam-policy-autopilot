@@ -8,7 +8,7 @@ The integration test (`run-integration-test.sh`):
 1. Deploys a CloudFormation stack with a Lambda function and six test resources (S3 bucket, DynamoDB table, KMS key, Secrets Manager secret, SQS queue, SNS topic)
 2. Invokes the Lambda, which fails with an AccessDenied error on the first operation its role is not allowed to perform
 3. Pipes the Lambda's tail logs (from the invoke response) into `iam-policy-autopilot fix-access-denied --yes`, which adds the missing permission to an inline policy on the Lambda role
-4. Repeats steps 2-3 until the Lambda succeeds (14 operations across 6 services, up to 15 iterations)
+4. Repeats steps 2-3 until the Lambda succeeds (14 operations across 6 services, up to 20 iterations)
 5. Tests idempotency: re-running Autopilot on the first error must report a duplicate (exit code 1)
 6. Cleans up the inline policies and the stack
 
@@ -189,7 +189,7 @@ cd iam-policy-autopilot-cli/tests/integration
 # or
 ./run-integration-test.sh --keep
 ```
-Both options skip cleanup after a successful run and differ only in the message they print. If the test fails, cleanup runs only in the default mode.
+Both options skip cleanup after a successful run and differ only in the message they print. A failed run can leave the stack in place; the next run removes it during pre-flight checks, or you can run `--cleanup`.
 
 ### Run Only Cleanup
 ```bash
@@ -238,8 +238,8 @@ Deploys `cfn-lambda-test.yaml` as stack `iam-autopilot-integration-test`. The st
 ```
 
 ### Step 4: Iterative Fix Loop
-The Lambda stops at the first AccessDenied error, so each run reveals one missing permission. For each iteration (up to 15), the script:
-- Waits 10 seconds for IAM propagation (from the second iteration on)
+The Lambda stops at the first AccessDenied error, so each run reveals one missing permission. For each iteration (up to 20), the script:
+- Waits 10 seconds for IAM propagation
 - Invokes the Lambda
 - Stops with success if the response body has `statusCode` 200
 - Otherwise checks that the logs contain `is not authorized to perform` and runs Autopilot on the logs
@@ -256,7 +256,7 @@ The test fails if the Lambda fails without an AccessDenied message, or if it sti
 [SUCCESS] ✅ Lambda completed successfully - all permissions granted!
 [INFO] Total iterations needed: 14
 ```
-The iteration count depends on IAM propagation. Iteration 1 runs right after the Step 3 fix with no wait, so it can hit the same error again. Autopilot then reports a duplicate (`[WARN] Duplicate detected`), and each duplicate adds one iteration.
+The iteration count depends on IAM propagation. If a new permission has not propagated after 10 seconds, the Lambda hits the same error again and Autopilot reports a duplicate (`[WARN] Duplicate detected`). Each duplicate adds one iteration.
 
 ### Step 5: Idempotency
 Runs Autopilot again with the logs from Step 3. The permission is already in the policy, so Autopilot must exit with code 1 (duplicate statement).
@@ -355,7 +355,7 @@ The Lambda function and the KMS key policy both reference `IamAutopilotTestLambd
 ### Issue: Max iterations reached
 **Error:**
 ```
-[ERROR] Max iterations (15) reached - Lambda still failing
+[ERROR] Max iterations (20) reached - Lambda still failing
 ```
 
 **Solution:** IAM propagation can take longer than 10 seconds, which causes repeated duplicates. Re-run the test. To check by hand, run with `--keep` and then:
