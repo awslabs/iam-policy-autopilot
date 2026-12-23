@@ -102,7 +102,7 @@ preflight_checks() {
         log_error "Autopilot binary not found at: $AUTOPILOT_BIN"
         log_info "Building autopilot..."
         cd "$PROJECT_ROOT"
-        cargo build -p iam-policy-autopilot --release
+        cargo build -p iam-policy-autopilot-cli --release
         if [ ! -f "$AUTOPILOT_BIN" ]; then
             log_error "Failed to build autopilot binary"
             exit 1
@@ -143,7 +143,6 @@ deploy_stack() {
     aws cloudformation create-stack \
         --stack-name "$STACK_NAME" \
         --template-body "file://$SCRIPT_DIR/cfn-lambda-test.yaml" \
-        --capabilities CAPABILITY_NAMED_IAM \
         --region "$AWS_REGION" \
         --output text
     
@@ -373,9 +372,9 @@ run_cleanup() {
         log_info "S3 bucket not found or already deleted"
     fi
     
-    # Delete CloudFormation stack (role will be retained due to DeletionPolicy)
+    # Delete CloudFormation stack (the IAM role is not part of the stack, so it is kept)
     log_info "Deleting CloudFormation stack: $STACK_NAME"
-    log_info "Note: IAM role will be retained (DeletionPolicy: Retain)"
+    log_info "Note: IAM role $ROLE_NAME is not part of the stack and will be kept"
     aws cloudformation delete-stack \
         --stack-name "$STACK_NAME" \
         --region "$AWS_REGION"
