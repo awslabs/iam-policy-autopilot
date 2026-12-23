@@ -99,9 +99,10 @@ Resources:
         - Key: Purpose
           Value: IAM-Autopilot-Integration-Test
 
-  # Note: IAM role is created once and reused across test runs (CAZ prevents deletion)
-  # The role must exist before running this template. If it doesn't exist, run the
-  # setup script or manually create a role named "IamAutopilotTestLambdaRole" with:
+  # Note: the IAM role is not part of this stack. It is created once and reused across
+  # test runs. The role must exist before running this template. If it doesn't exist,
+  # follow "One-Time Setup" in INTEGRATION-TEST-GUIDE.md to create a role named
+  # "IamAutopilotTestLambdaRole" with:
   # - AssumeRolePolicyDocument allowing lambda.amazonaws.com
   # - ManagedPolicy: arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
 
