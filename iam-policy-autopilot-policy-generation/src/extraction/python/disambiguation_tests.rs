@@ -42,25 +42,25 @@ mod tests {
         // CreateApiMapping input shape
         let mut create_api_mapping_members = HashMap::new();
         create_api_mapping_members.insert(
-            "DomainName".to_string(),
+            "domainname".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         create_api_mapping_members.insert(
-            "Stage".to_string(),
+            "stage".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         create_api_mapping_members.insert(
-            "ApiId".to_string(),
+            "apiid".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         create_api_mapping_members.insert(
-            "ApiMappingKey".to_string(),
+            "apimappingkey".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
@@ -109,19 +109,19 @@ mod tests {
         // GetObject input shape
         let mut get_object_members = HashMap::new();
         get_object_members.insert(
-            "Bucket".to_string(),
+            "bucket".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         get_object_members.insert(
-            "Key".to_string(),
+            "key".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         get_object_members.insert(
-            "VersionId".to_string(),
+            "versionid".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },

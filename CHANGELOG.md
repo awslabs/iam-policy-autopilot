@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Python SDK calls now match service model parameters regardless of capitalization, as Go SDK calls already do.
+
 ## [0.5.0] - 2026-12-15
 
 ### Added

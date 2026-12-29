@@ -1032,13 +1032,13 @@ func main() {
         let mut s3_shapes = HashMap::new();
         let mut get_object_members = HashMap::new();
         get_object_members.insert(
-            "Bucket".to_string(),
+            "bucket".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         get_object_members.insert(
-            "Key".to_string(),
+            "key".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
@@ -1082,19 +1082,19 @@ func main() {
         let mut s3control_shapes = HashMap::new();
         let mut s3control_get_object_members = HashMap::new();
         s3control_get_object_members.insert(
-            "AccountId".to_string(),
+            "accountid".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         s3control_get_object_members.insert(
-            "Bucket".to_string(),
+            "bucket".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         s3control_get_object_members.insert(
-            "Key".to_string(),
+            "key".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },

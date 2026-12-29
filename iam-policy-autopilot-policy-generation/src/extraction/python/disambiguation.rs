@@ -173,41 +173,12 @@ impl<'a> MethodDisambiguator<'a> {
         let provided_params: HashSet<String> = parameters
             .iter()
             .filter_map(|p| match p {
-                Parameter::Keyword { name, .. } => Some(name.clone()), // Only include keyword parameters for validation
+                Parameter::Keyword { name, .. } => Some(name.to_lowercase()),
                 _ => None,
             })
             .collect();
 
-        // Get required parameters from the shape
-        let required_params: HashSet<String> = shape
-            .required
-            .as_ref()
-            .map(|req| req.iter().cloned().collect())
-            .unwrap_or_default();
-
-        // Get all valid parameters from the shape
-        // TODO: Make this case-insensitive like Go disambiguation to handle inconsistent
-        // AWS model casing. See: https://github.com/awslabs/iam-policy-autopilot/issues/57
-        let valid_params: HashSet<String> = shape.members.keys().cloned().collect();
-
-        // Check that all required parameters are provided
-        // If unpacking is present, missing required parameters might be provided via unpacking
-        if !has_unpacking {
-            for required_param in &required_params {
-                if !provided_params.contains(required_param) {
-                    return false; // Missing required parameter
-                }
-            }
-        }
-
-        // Check that all provided parameters are valid
-        for provided_param in &provided_params {
-            if !valid_params.contains(provided_param) {
-                return false; // Invalid parameter provided
-            }
-        }
-
-        true // All validations passed
+        shape.matches_parameters(&provided_params, has_unpacking)
     }
 }
 
@@ -245,25 +216,25 @@ mod tests {
         // Create input shape with required and optional parameters
         let mut members = HashMap::new();
         members.insert(
-            "DomainName".to_string(),
+            "domainname".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         members.insert(
-            "Stage".to_string(),
+            "stage".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         members.insert(
-            "ApiId".to_string(),
+            "apiid".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         members.insert(
-            "ApiMappingKey".to_string(),
+            "apimappingkey".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
@@ -308,6 +279,34 @@ mod tests {
             method_lookup,
             waiter_lookup: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn test_mixed_case_model_parameters() {
+        let service_index = create_test_service_index();
+        let disambiguator = MethodDisambiguator::new(&service_index);
+        let shape: Shape = serde_json::from_str(
+            r#"{
+                "type": "structure",
+                "members": {"apiId": {"shape": "String"}, "Stage": {"shape": "String"}},
+                "required": ["apiId"]
+            }"#,
+        )
+        .expect("valid input shape");
+        let keyword = |name: &str| Parameter::Keyword {
+            name: name.to_string(),
+            value: ParameterValue::Resolved("example".to_string()),
+            position: 0,
+            type_annotation: None,
+        };
+
+        assert!(disambiguator.validate_parameters_against_shape(
+            &[keyword("ApiId"), keyword("stage")],
+            &shape,
+            false,
+        ));
+        assert_eq!(shape.members["apiid"].shape, "String");
+        assert_eq!(shape.members["stage"].shape, "String");
     }
 
     #[test]
