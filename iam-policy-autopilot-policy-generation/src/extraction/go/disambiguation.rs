@@ -223,70 +223,18 @@ impl<'a> GoMethodDisambiguator<'a> {
                     }
 
                     // Use AST-extracted fields
-                    struct_fields.clone()
+                    struct_fields.as_ref()
                 }
                 _ => None,
             })
             .flatten()
+            .map(|name| name.to_lowercase())
             .collect();
 
         log::debug!("Extracted parameters from code: {provided_params:?}");
 
-        // Get required parameters from the shape
-        let required_params: HashSet<String> = shape
-            .required
-            .as_ref()
-            .map(|req| req.iter().cloned().collect())
-            .unwrap_or_default();
-        log::debug!("Required parameters from AWS model: {required_params:?}");
-
-        // Get all valid parameters from the shape (lowercase for case-insensitive comparison)
-        // AWS models are inconsistent - some use PascalCase, some use camelCase
-        // TODO: Canonicalize casing during deserialization instead of at comparison time
-        // See: https://github.com/awslabs/iam-policy-autopilot/issues/57
-        let valid_params_lower: HashSet<String> =
-            shape.members.keys().map(|k| k.to_lowercase()).collect();
-        log::debug!(
-            "Valid parameters from AWS model: {:?}",
-            shape.members.keys()
-        );
-
-        // Check that all provided parameters are valid (case-insensitive)
-        for provided_param in &provided_params {
-            let provided_lower = provided_param.to_lowercase();
-            if !valid_params_lower.contains(&provided_lower) {
-                log::debug!(
-                    "Rejecting: parameter '{provided_param}' not found in AWS model (case-insensitive)"
-                );
-                return false; // Invalid parameter provided
-            }
-        }
-
-        // If we have no parameters extracted (e.g., using variables instead of struct literals),
-        // we accept the method call since we can't validate variable contents
-        // This prevents false negatives when parameters are passed via variables
-        if provided_params.is_empty() {
-            log::debug!("Accepting: no parameters extracted (likely using variables)");
-            return true;
-        }
-
-        // Validate that all required parameters are present (case-insensitive)
-        // Convert provided params to lowercase once for efficient lookup
-        let provided_params_lower: HashSet<String> =
-            provided_params.iter().map(|p| p.to_lowercase()).collect();
-
-        for required_param in &required_params {
-            let required_lower = required_param.to_lowercase();
-            if !provided_params_lower.contains(&required_lower) {
-                log::debug!(
-                    "Rejecting: missing required parameter '{required_param}' (provided: {provided_params:?})"
-                );
-                return false; // Required parameter missing
-            }
-        }
-
-        log::debug!("Accepting: all validations passed");
-        true
+        // A variable instead of a struct literal hides the actual fields.
+        shape.matches_parameters(&provided_params, provided_params.is_empty())
     }
 
     /// Filter services based on what's actually imported in the Go file
@@ -374,13 +322,13 @@ mod tests {
 
         let mut create_queue_members = HashMap::new();
         create_queue_members.insert(
-            "QueueName".to_string(),
+            "queuename".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         create_queue_members.insert(
-            "Attributes".to_string(),
+            "attributes".to_string(),
             ShapeReference {
                 shape: "QueueAttributeMap".to_string(),
             },
@@ -437,19 +385,19 @@ mod tests {
         // Create input shapes
         let mut list_objects_members = HashMap::new();
         list_objects_members.insert(
-            "Bucket".to_string(),
+            "bucket".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         list_objects_members.insert(
-            "MaxKeys".to_string(),
+            "maxkeys".to_string(),
             ShapeReference {
                 shape: "Integer".to_string(),
             },
         );
         list_objects_members.insert(
-            "Prefix".to_string(),
+            "prefix".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
@@ -466,13 +414,13 @@ mod tests {
 
         let mut get_object_members = HashMap::new();
         get_object_members.insert(
-            "Bucket".to_string(),
+            "bucket".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         get_object_members.insert(
-            "Key".to_string(),
+            "key".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
@@ -515,19 +463,19 @@ mod tests {
 
         let mut s3control_get_object_members = HashMap::new();
         s3control_get_object_members.insert(
-            "AccountId".to_string(),
+            "accountid".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         s3control_get_object_members.insert(
-            "Bucket".to_string(),
+            "bucket".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },
         );
         s3control_get_object_members.insert(
-            "Key".to_string(),
+            "key".to_string(),
             ShapeReference {
                 shape: "String".to_string(),
             },

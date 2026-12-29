@@ -7,7 +7,7 @@
 //!
 //! All SDK-related functionality is consolidated here for better cohesion and maintainability.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use tokio::sync::RwLock;
@@ -112,13 +112,42 @@ pub(crate) struct Shape {
     /// Shape type (structure, string, integer, list, map, etc.)
     #[serde(rename = "type")]
     pub(crate) type_name: String,
-    /// Map of member name to shape reference for structure types
-    /// TODO: Canonicalize member keys to lowercase during deserialization to handle
-    /// inconsistent casing in AWS models. See: https://github.com/awslabs/iam-policy-autopilot/issues/57
-    #[serde(default)]
+    /// Lowercase member names for matching SDKs that use different casing.
+    #[serde(default, deserialize_with = "deserialize_members")]
     pub(crate) members: HashMap<String, ShapeReference>,
     /// Required parameters
     pub(crate) required: Option<Vec<String>>,
+}
+
+fn deserialize_members<'de, D>(
+    deserializer: D,
+) -> std::result::Result<HashMap<String, ShapeReference>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let members = HashMap::<String, ShapeReference>::deserialize(deserializer)?;
+    Ok(members
+        .into_iter()
+        .map(|(name, reference)| (name.to_lowercase(), reference))
+        .collect())
+}
+
+impl Shape {
+    /// Check lowercase argument names against the input shape. Waiter extraction
+    /// needs the original spelling of required names, so fold those only here.
+    pub(crate) fn matches_parameters(
+        &self,
+        provided: &HashSet<String>,
+        allow_missing_required: bool,
+    ) -> bool {
+        provided.iter().all(|name| self.members.contains_key(name))
+            && (allow_missing_required
+                || self
+                    .required
+                    .iter()
+                    .flatten()
+                    .all(|name| provided.contains(&name.to_lowercase())))
+    }
 }
 
 /// Reference to a shape with location information
