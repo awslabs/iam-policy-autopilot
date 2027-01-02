@@ -5,6 +5,7 @@
 
 pub(crate) mod argument_extractor;
 pub(crate) mod extractor;
+pub(crate) mod node_kinds;
 pub(crate) mod scanner;
 pub(crate) mod shared;
 pub(crate) mod types;

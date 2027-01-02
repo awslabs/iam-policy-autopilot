@@ -1,5 +1,9 @@
 //! Core JavaScript/TypeScript scanning logic for AWS SDK extraction
 
+use crate::extraction::javascript::node_kinds::{
+    IDENTIFIER, IMPORT_CLAUSE, IMPORT_SPECIFIER, NAMED_IMPORTS, OBJECT_PATTERN, PAIR_PATTERN,
+    SHORTHAND_PROPERTY_IDENTIFIER_PATTERN, TYPE,
+};
 use crate::extraction::javascript::shared::CommandUsage;
 use crate::extraction::javascript::types::{
     ClientInstantiation, ImportInfo, JavaScriptScanResults, MethodCall, SublibraryInfo,
@@ -122,61 +126,52 @@ where
         Self { ast_grep, language }
     }
 
+    /// Add the names bound by an import clause or by the left side of a `require`.
+    ///
+    /// Names are read from the syntax tree, not from the text, so that comments between
+    /// them never become part of a name.
     fn parse_and_add_imports(
         &self,
-        imports_text: &str,
+        imports_node: &Node<'_, tree_sitter::StrDoc<T>>,
         sublibrary_info: &mut SublibraryInfo,
-        node: &Node<'_, tree_sitter::StrDoc<T>>,
+        statement_node: &Node<'_, tree_sitter::StrDoc<T>>,
     ) {
-        // Handle different import formats
-        if imports_text.starts_with('{') && imports_text.ends_with('}') {
-            // Destructuring - parse with rename support
-            let imports_content = &imports_text[1..imports_text.len() - 1]; // Remove braces
-
-            // Split by comma and parse each import
-            for import_item in imports_content.split(',') {
-                if let Some(import_info) = self.parse_import_item(import_item, node) {
-                    sublibrary_info.add_import(import_info);
+        let (original, local) = match imports_node.kind().as_ref() {
+            IMPORT_CLAUSE | NAMED_IMPORTS | OBJECT_PATTERN => {
+                for child in imports_node.children() {
+                    self.parse_and_add_imports(&child, sublibrary_info, statement_node);
                 }
+                return;
             }
-        } else {
-            // Default import - single identifier
-            if let Some(import_info) = self.parse_import_item(imports_text, node) {
-                sublibrary_info.add_import(import_info);
+            // import { type S3Client } from ...: not available at runtime, so never called
+            IMPORT_SPECIFIER if imports_node.children().any(|n| n.kind() == TYPE) => return,
+            // import { S3Client } from ..., import { S3Client as Client } from ...
+            IMPORT_SPECIFIER => (imports_node.field("name"), imports_node.field("alias")),
+            // const { S3Client: Client } = require(...)
+            PAIR_PATTERN => {
+                let local = imports_node.field("value");
+                if local.as_ref().is_none_or(|n| n.kind() != IDENTIFIER) {
+                    return;
+                }
+                (imports_node.field("key"), local)
             }
-        }
-    }
+            // import S3 from ..., const S3 = require(...), const { S3Client } = require(...)
+            IDENTIFIER | SHORTHAND_PROPERTY_IDENTIFIER_PATTERN => {
+                (Some(imports_node.clone()), None)
+            }
+            _ => return,
+        };
 
-    fn parse_import_item(
-        &self,
-        import_item: &str,
-        node: &Node<'_, tree_sitter::StrDoc<T>>,
-    ) -> Option<ImportInfo> {
-        let import_item = import_item.trim();
-        if import_item.is_empty() {
-            return None;
-        }
-
-        // Check for rename syntax: "OriginalName as LocalName"
-        if let Some(as_pos) = import_item.find(" as ") {
-            let original_name = import_item[..as_pos].trim().to_string();
-            let local_name = import_item[as_pos + 4..].trim().to_string();
-            Some(ImportInfo::new(
-                original_name,
-                local_name,
-                import_item,
-                Location::from_node(self.ast_grep.source_file.path.clone(), node),
-            ))
-        } else {
-            // No rename - original name is the same as local name
-            let import_name = import_item.trim().to_string();
-            Some(ImportInfo::new(
-                import_name.clone(),
-                import_name,
-                import_item,
-                Location::from_node(self.ast_grep.source_file.path.clone(), node),
-            ))
-        }
+        let Some(original_name) = original.map(|n| n.text().to_string()) else {
+            return;
+        };
+        let local_name = local.map_or_else(|| original_name.clone(), |n| n.text().to_string());
+        sublibrary_info.add_import(ImportInfo::new(
+            original_name,
+            local_name,
+            &imports_node.text(),
+            Location::from_node(self.ast_grep.source_file.path.clone(), statement_node),
+        ));
     }
 
     /// Execute a pattern match against the AST using relaxed strictness to handle inline comments
@@ -432,8 +427,6 @@ where
                 // Check if it's an AWS SDK statement
                 if let Some(sublibrary) = module_text.strip_prefix("@aws-sdk/") {
                     let sublibrary = sublibrary.to_string();
-                    let imports_text = imports_node.text();
-                    let imports_text_str = imports_text.as_ref(); // Convert Cow to &str
 
                     // Initialize sublibrary data if not exists
                     let sublibrary_info = sublibrary_data
@@ -441,7 +434,7 @@ where
                         .or_insert_with(|| SublibraryInfo::new(sublibrary));
 
                     self.parse_and_add_imports(
-                        imports_text_str,
+                        imports_node,
                         sublibrary_info,
                         node_match.get_node(),
                     );
@@ -1183,7 +1176,7 @@ const command = new CreateBucketCommand({ Bucket: "test" });
 const { S3Client, CreateBucketCommand } = require("@aws-sdk/client-s3");
 
 // Test let destructuring (new pattern)
-let { DynamoDBClient, QueryCommand as Query } = require("@aws-sdk/client-dynamodb");
+let { DynamoDBClient, QueryCommand: Query } = require("@aws-sdk/client-dynamodb");
 
 // Test var destructuring (legacy pattern)
 var { LambdaClient } = require("@aws-sdk/client-lambda");

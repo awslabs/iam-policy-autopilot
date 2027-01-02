@@ -378,3 +378,98 @@ async fn test_javascript_extraction(#[case] source: &str, #[case] expected_ops: 
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Import and require lists
+// ---------------------------------------------------------------------------
+
+/// The expected operations are the complete result: a missing or an extra one is a failure.
+#[rstest]
+#[case::trailing_comment(
+    Language::JavaScript,
+    r#"
+import {
+  S3Client, // the client
+  PutObjectCommand, // uploads, overwrites
+  GetObjectCommand, /* reads */
+} from "@aws-sdk/client-s3";
+const s3 = new S3Client({});
+await s3.send(new PutObjectCommand({ Bucket: "b", Key: "k" }));
+await s3.send(new GetObjectCommand({ Bucket: "b", Key: "k" }));
+"#,
+    &["GetObject", "PutObject"]
+)]
+#[case::commented_out_import(
+    Language::JavaScript,
+    r#"
+import {
+  S3Client,
+  // PutObjectCommand,
+  GetObjectCommand,
+} from "@aws-sdk/client-s3";
+const s3 = new S3Client({});
+await s3.send(new GetObjectCommand({ Bucket: "b", Key: "k" }));
+"#,
+    &["GetObject"]
+)]
+#[case::comment_before_aggregated_client(
+    Language::TypeScript,
+    r#"
+import {
+  // the aggregated client
+  S3,
+} from "@aws-sdk/client-s3";
+const s3 = new S3({});
+await s3.getObject({ Bucket: "b", Key: "k" });
+"#,
+    &["GetObject"]
+)]
+#[case::comment_in_require(
+    Language::JavaScript,
+    r#"
+const {
+  S3Client, // the client
+  GetObjectCommand,
+} = require("@aws-sdk/client-s3");
+const s3 = new S3Client({});
+s3.send(new GetObjectCommand({ Bucket: "b", Key: "k" }));
+"#,
+    &["GetObject"]
+)]
+#[case::renamed_require(
+    Language::JavaScript,
+    r#"
+const { S3Client: Client, GetObjectCommand: Get } = require("@aws-sdk/client-s3");
+const s3 = new Client({});
+s3.send(new Get({ Bucket: "b", Key: "k" }));
+"#,
+    &["GetObject"]
+)]
+#[case::inline_type_import(
+    Language::TypeScript,
+    r#"
+import { S3Client, type PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
+const s3 = new S3Client({});
+await s3.send(new GetObjectCommand({ Bucket: "b", Key: "k" }));
+"#,
+    &["GetObject"]
+)]
+#[tokio::test]
+async fn test_import_list_forms(
+    #[case] language: Language,
+    #[case] source: &str,
+    #[case] expected_operations: &[&str],
+) {
+    let source_file =
+        SourceFile::with_language(PathBuf::from("test"), source.to_string(), language);
+
+    let extracted = ExtractionEngine::new()
+        .extract_sdk_method_calls(language, vec![source_file])
+        .await
+        .expect("extraction must succeed");
+
+    let mut operations: Vec<&str> = extracted.methods.iter().map(|m| m.name.as_str()).collect();
+    operations.sort_unstable();
+    operations.dedup();
+    assert_eq!(operations, expected_operations);
+}

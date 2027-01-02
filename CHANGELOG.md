@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- JavaScript and TypeScript calls are no longer missed when the import list contains comments (`PutObjectCommand, // uploads`) or when a `require` renames a name (`const { GetObjectCommand: Get } = require(...)`). Previously the affected operation was left out of the policy, and some comments, such as a commented-out import, stopped the analysis of the whole file.
+
 ## [0.5.0] - 2026-12-15
 
 ### Added
