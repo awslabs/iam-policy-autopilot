@@ -167,6 +167,30 @@ User: arn:aws:iam::123456789012:user/testuser is not authorized to perform: dyna
     }
 
     #[tokio::test]
+    async fn test_plan_keeps_periods_in_resource_names() {
+        let service = crate::commands::service::IamPolicyAutopilotService::new()
+            .await
+            .expect("Failed to create service");
+
+        for (action, resource, expected) in [
+            (
+                "sqs:SendMessage",
+                "arn:aws:sqs:us-east-1:123456789012:orders.fifo",
+                "arn:aws:sqs:us-east-1:123456789012:orders.fifo",
+            ),
+            (
+                "s3:GetObject",
+                "arn:aws:s3:::www.example.com/index.html",
+                "arn:aws:s3:::www.example.com/*",
+            ),
+        ] {
+            let error_text = format!("User: arn:aws:sts::123456789012:assumed-role/app/session is not authorized to perform: {action} on resource: {resource} because no identity-based policy allows the {action} action");
+            let plan = service.plan(&error_text, None).await.unwrap();
+            assert_eq!(plan.to_policy_document().statement[0].resource, expected);
+        }
+    }
+
+    #[tokio::test]
     async fn test_plan_returns_error_on_no_match() {
         // Create service instance
         let service = crate::commands::service::IamPolicyAutopilotService::new()

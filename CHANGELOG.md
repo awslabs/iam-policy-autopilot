@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- `fix-access-denied` and the access denied MCP tools no longer cut the resource at the first period, comma or semicolon in its name. A denial on the queue `orders.fifo` or the table `prod.orders` previously produced a policy for `orders` or `prod`, which did not resolve the denial.
+
 ## [0.5.0] - 2026-12-15
 
 ### Added
