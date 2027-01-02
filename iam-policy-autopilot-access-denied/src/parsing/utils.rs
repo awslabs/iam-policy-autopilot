@@ -128,15 +128,12 @@ pub fn extract_resource(message: &str) -> Option<String> {
                 return Some(resource);
             }
         } else {
-            // Take until whitespace or punctuation
-            let candidates = [" ", ".", ",", ";"];
-            let mut end = trimmed.len();
-            for c in &candidates {
-                if let Some(i) = trimmed.find(c) {
-                    end = end.min(i);
-                }
-            }
-            let first_part = trimmed[..end].trim();
+            // Take until whitespace or a closing quote. Periods, commas and semicolons can
+            // be part of a resource name (`orders.fifo`), so they only end it when trailing.
+            let end = trimmed
+                .find(|c: char| c.is_whitespace() || c == '"')
+                .unwrap_or(trimmed.len());
+            let first_part = trimmed[..end].trim_end_matches(['.', ',', ';']);
             if !first_part.is_empty() {
                 if is_arn(first_part) || first_part == "*" {
                     return Some(first_part.to_string());
@@ -412,6 +409,33 @@ mod tests {
             extract_resource("An error occurred (AccessDeniedException) when calling the GetWidget operation: User: arn:aws:iam::123456789012:user/mateojackson is not authorized to perform: widgets:GetWidget on resource: my-example-widget"),
             Some("my-example-widget".to_string())
         );
+    }
+
+    #[test]
+    fn test_extract_resource_with_punctuation_in_name() {
+        let prefix = "User: arn:aws:sts::123456789012:assumed-role/app/session is not authorized to perform: svc:Action on resource: ";
+        let suffixes = [
+            "",
+            ".",
+            " because no identity-based policy allows the svc:Action action",
+            ", because no identity-based policy allows the svc:Action action",
+            "\"}",
+        ];
+        for resource in [
+            "arn:aws:s3:::www.example.com",
+            "arn:aws:s3:::my-bucket/reports/2026,final.csv",
+            "arn:aws:sqs:us-east-1:123456789012:orders.fifo",
+            "arn:aws:dynamodb:us-east-1:123456789012:table/prod.orders",
+            "arn:aws:iam::123456789012:user/jane.doe@example.com",
+        ] {
+            for suffix in suffixes {
+                assert_eq!(
+                    extract_resource(&format!("{prefix}{resource}{suffix}")),
+                    Some(resource.to_string()),
+                    "resource followed by {suffix:?}"
+                );
+            }
+        }
     }
 
     #[test]
